@@ -14,11 +14,12 @@ Output (default evals/baseline.json):
    "metrics": {"<name>": {"mean": m, "sigma": s, "band_2sigma": 2s,
                           "median": md, "mad": a, "band_mad": 2*1.4826*a}}}
 
-The gate uses max(registry noise_band, measured band) as the regression band,
-so a noisy metric earns a wide band from DATA, not from someone's guess. The
-measured band is band_2sigma by default, or band_mad for rows that declare
-`band_method: mad` (robust; the right choice for pass-rates and anything
-bounded near 0 or 1 — see F-E2 in the audit).
+Since 2.0.0 (EVAL-NC-001) the measured band is UNCERTAINTY, not tolerance:
+the tolerated drop is the registry margin (ni_margin, else noise_band), and a
+wider measured band makes the gate STRICTER (a candidate must be shown to be
+within the margin). sigma = band_2sigma / 2 is the scale for every row;
+`band_method: mad` only moves the centre to the median. More runs shrink the
+uncertainty; fewer than 2 runs make every comparison INSUFFICIENT_EVIDENCE.
 Refuses to write a baseline from fewer than 2 runs unless --allow-single.
 
 HONESTY ABOUT N (read this before trusting a band):
@@ -90,11 +91,11 @@ def band_warnings(baseline: dict) -> list[str]:
             if n >= 2 and float(m.get("band_2sigma", 0.0)) == 0.0]
     if zero:
         warns.append(
-            f"zero-width band(s) for {zero}: every run scored identically, so "
-            f"the measured band is 0.00 and the gate has NO slack for these — "
-            f"the next run that dips by one case will BLOCK. This usually means "
-            f"too few runs or a metric pinned at its ceiling, not real "
-            f"zero-noise. Add runs, or set a deliberate registry noise_band.")
+            f"zero-width band(s) for {zero}: every run scored identically. "
+            f"Run noise never measures which items were sampled, so these rows "
+            f"(like every gating row) need item evidence to PROMOTE: "
+            f"item_uncertainty: binomial with <metric>__n, or --items; or a "
+            f"reviewed deterministic: true when the items ARE the population.")
     return warns
 
 
@@ -147,6 +148,7 @@ def build_baseline(runs: list[dict]) -> dict:
         sigma = statistics.stdev(vals) if len(vals) > 1 else 0.0
         median, mad = robust_stats(vals)
         metrics[name] = {
+            "n": len(vals),  # runs that reported this metric (2.0.0)
             "mean": mean, "sigma": sigma, "band_2sigma": 2 * sigma,
             # robust companions (F-E2): used when the registry row says
             # band_method: mad. Always written so one baseline serves both.

@@ -139,9 +139,24 @@ def test_baseline_runner_and_regression(repo):
     base = json.loads((repo / "evals/baseline.json").read_text())
     assert base["n_runs"] == 3
     assert base["metrics"]["task_success_rate"]["band_2sigma"] > 0
-    # in-band candidate promotes; far regression (still above threshold) blocks
+    # A candidate that is clearly not worse promotes. 0.945 (half a point below
+    # a 3-run baseline with sigma 0.01) cannot be shown inside the 0.02 margin
+    # from one candidate run: 2.0.0 BLOCKs it as INSUFFICIENT_EVIDENCE, where
+    # 1.x PROMOTEd it (EVAL-NC-001). Far regression (above threshold) blocks.
+    write_candidate(repo, {**HEALTHY, "task_success_rate": 0.97})
+    r = gate(repo)
+    rows = {ln.split()[0]: ln for ln in r.stdout.splitlines() if ln.strip()}
+    # Round 4: run noise is within the margin, but without per-item results
+    # or item counts the sampled items are unmeasured -> not certified.
+    assert "item sampling is not measured" in rows["task_success_rate"], r.stdout
+    # EVAL-NC-001 round 3: rows whose three runs were identical (band 0) have
+    # no measured uncertainty at all, so they cannot be shown non-inferior
+    # from aggregates. The gate says how to fix it instead of promoting.
+    assert "item sampling" in rows["json_schema_compliance"] and "--items" in rows["safety_pass_rate"]
+    assert r.returncode == 1 and "[INSUFFICIENT_EVIDENCE" in r.stdout
     write_candidate(repo, {**HEALTHY, "task_success_rate": 0.945})
-    assert gate(repo).returncode == 0
+    r = gate(repo)
+    assert r.returncode == 1 and "INSUFFICIENT_EVIDENCE" in r.stdout
     write_candidate(repo, {**HEALTHY, "task_success_rate": 0.86})
     assert gate(repo).returncode == 1
 

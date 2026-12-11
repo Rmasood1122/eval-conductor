@@ -40,13 +40,22 @@ PILLARS = {"quality", "safety", "ops"}
 
 REQUIRED_KEYS = {"name", "level", "pillar", "method", "detects",
                  "direction", "threshold", "noise_band", "blocking", "online"}
-OPTIONAL_KEYS = {"judge_prompt", "band_method"}
+OPTIONAL_KEYS = {"judge_prompt", "band_method", "ni_margin", "item_uncertainty",
+                 "critical", "judge_kappa_min", "scale", "range", "deterministic",
+                 "max_cluster_size", "independent_items"}
 ALLOWED_KEYS = REQUIRED_KEYS | OPTIONAL_KEYS
 BAND_METHODS = {"sigma", "mad"}
+ITEM_UNCERTAINTY = {"binomial"}
 
 
 def _is_number(v: object) -> bool:
-    return isinstance(v, numbers.Real) and not isinstance(v, bool)
+    if not isinstance(v, numbers.Real) or isinstance(v, bool):
+        return False
+    try:
+        float(v)  # a 400-digit int would make math.isfinite raise
+    except (OverflowError, ValueError):
+        return False
+    return True
 
 
 def lint_registry(rows: object) -> list[str]:
@@ -103,6 +112,63 @@ def lint_registry(rows: object) -> list[str]:
             errors.append(f"{where}: online must be a bool, got {row['online']!r}")
         if "judge_prompt" in row and row.get("method") != "llm_judge":
             errors.append(f"{where}: judge_prompt only allowed on llm_judge rows")
+        # 2.0.0 non-inferiority fields (EVAL-NC-001); see core/compare.py
+        nim = row.get("ni_margin")
+        if "ni_margin" in row and (not _is_number(nim) or not math.isfinite(nim)
+                                   or nim < 0):
+            errors.append(f"{where}: ni_margin must be a finite number >= 0, "
+                          f"got {nim!r}")
+        if "item_uncertainty" in row and row["item_uncertainty"] not in ITEM_UNCERTAINTY:
+            errors.append(f"{where}: item_uncertainty={row['item_uncertainty']!r} "
+                          f"not in {sorted(ITEM_UNCERTAINTY)}")
+        if "critical" in row:
+            if not isinstance(row["critical"], bool):
+                errors.append(f"{where}: critical must be a bool")
+            elif row["critical"]:
+                if row.get("blocking") != "hard":
+                    errors.append(f"{where}: a critical row must be blocking: hard "
+                                  f"— one new critical failure has to block")
+                if row.get("direction") != "lower_better":
+                    errors.append(f"{where}: a critical row counts failures, so its "
+                                  f"direction must be lower_better")
+                if _is_number(thr) and not 0 < thr < 1:
+                    errors.append(f"{where}: a critical row's threshold is the max "
+                                  f"failure rate r_max and must be in (0, 1) — a "
+                                  f"zero rate can never be certified, got {thr!r}")
+        kmin = row.get("judge_kappa_min")
+        if "judge_kappa_min" in row:
+            if row.get("method") != "llm_judge":
+                errors.append(f"{where}: judge_kappa_min only allowed on llm_judge rows")
+            if not _is_number(kmin) or not math.isfinite(kmin) or not 0 < kmin <= 1:
+                errors.append(f"{where}: judge_kappa_min must be in (0, 1], got {kmin!r}")
+        if isinstance(name, str) and name.endswith("__n"):
+            errors.append(f"{where}: names ending in __n are reserved for item "
+                          "counts (item_uncertainty: binomial)")
+        if "scale" in row and row["scale"] != "binary":
+            errors.append(f"{where}: scale={row['scale']!r} not in ['binary'] "
+                          "(declare range: [lo, hi] for other scores)")
+        if "range" in row:
+            r = row["range"]
+            if (not isinstance(r, list) or len(r) != 2
+                    or not all(_is_number(x) and math.isfinite(x) for x in r)
+                    or not r[0] < r[1]):
+                errors.append(f"{where}: range must be [lo, hi] finite numbers "
+                              f"with lo < hi, got {r!r}")
+            elif row.get("scale") == "binary":
+                errors.append(f"{where}: set scale: binary or range, not both")
+        mcs = row.get("max_cluster_size")
+        if "max_cluster_size" in row and (isinstance(mcs, bool) or not isinstance(mcs, int)
+                                          or mcs < 1):
+            errors.append(f"{where}: max_cluster_size must be a whole number >= 1, "
+                          f"got {mcs!r}")
+        if "independent_items" in row:
+            if not isinstance(row["independent_items"], bool):
+                errors.append(f"{where}: independent_items must be a bool")
+            elif row["independent_items"] and "max_cluster_size" in row:
+                errors.append(f"{where}: set independent_items: true or "
+                              "max_cluster_size, not both")
+        if "deterministic" in row and not isinstance(row["deterministic"], bool):
+            errors.append(f"{where}: deterministic must be a bool")
         if "band_method" in row and row["band_method"] not in BAND_METHODS:
             errors.append(f"{where}: band_method={row['band_method']!r} not in "
                           f"{sorted(BAND_METHODS)}")

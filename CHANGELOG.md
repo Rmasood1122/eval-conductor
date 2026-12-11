@@ -1,5 +1,335 @@
 # Changelog
 
+## 2.0.0 — 2026-12-11
+
+### BREAKING: the gate now requires evidence of non-inferiority (EVAL-NC-001)
+
+**The defect (1.0.0 to 1.4.4).** A hard metric PASSed unless
+`delta < -band`, where `band = max(noise_band, measured 2-sigma band)`. So:
+
+- **F1.** A noisier baseline widened the band, and a noisier eval passed
+  *more* easily. Example: the same 6-point drop BLOCKed with a 0.02 band and
+  PROMOTEd with a 0.10 band.
+- **F3.** Item-sampling uncertainty (how many items were scored) was ignored.
+  A 50-item set going from 0.90 to 0.86 PROMOTEd, although its paired 95%
+  lower bound was -0.10.
+- **F4.** There was no INSUFFICIENT_EVIDENCE outcome. "Not shown to have
+  regressed" was read as "safe".
+- **F2 (claimed, not reproduced).** The report said a drop exactly equal to
+  the band passed. In floating point 0.85 - 0.90 < -0.05, so it BLOCKed,
+  while 0.90 - 0.95 PASSed. That is now deterministic (see below).
+
+No release is known to have been promoted wrongly because of this.
+Establishing that would need each user's gate history.
+
+**The rule now (`core/compare.py`).** The old band did two jobs. They are now
+separate:
+
+- **margin**: `ni_margin` if the row sets it, else `noise_band`. This is the
+  largest drop you tolerate, set in the reviewed (and sealable) registry.
+- **uncertainty**: `SE = sqrt(var_run + var_item)`, where:
+  - `var_run = sigma^2 * (1 + c/n)`, with `sigma = band_2sigma/2` from the
+    baseline's `n` runs of that metric. `c` is 1 for the mean centre and pi/2
+    for the median centre of `band_method: mad`.
+  - The MAD is no longer used as a scale. It collapses to 0 on discrete pass
+    rates.
+  - `var_item` is an Agresti-Caffo variance on rows with
+    `item_uncertainty: binomial`. That needs `<metric>__n` in the candidate
+    and in the baseline, and the two must be equal. It assumes independent
+    items, so the row must also declare `independent_items: true`
+    (reviewed; diff-lint WEAKENING); otherwise INSUFFICIENT_EVIDENCE. For
+    clustered items use `--items` with `max_cluster_size`.
+- **quantile**: Student t at `n-1` degrees of freedom, because sigma is
+  estimated. Fewer than 2 baseline runs, or no run count, is
+  INSUFFICIENT_EVIDENCE on every row. A 2-run baseline is legal but nearly
+  useless (t at 1 df is 6.31); use 5 or more.
+- **item evidence**: run-to-run noise never measures which items were
+  sampled. So a row PASSes only when item sampling is measured
+  (`item_uncertainty: binomial` with `<metric>__n`, or `--items`, where the
+  paired check decides) or the reviewed row sets `deterministic: true`
+  (diff-lint: WEAKENING), meaning the scored items ARE the population.
+  Otherwise a row whose run-noise bound clears the margin is
+  INSUFFICIENT_EVIDENCE. A clear regression is still REGRESSION. With item
+  variance the quantile is still Student t at `n-1` (a Welch df ran 5.8-7.9%
+  at 2-3 runs). Item variance never replaces run noise: fewer than 2 runs,
+  or no run count, is INSUFFICIENT_EVIDENCE on every row. A `null` baseline
+  entry is INVALID_BASELINE.
+  (Strict, fail-closed option; confirmed by the owner on 11 Dec 2026.)
+- **baseline file** must be a JSON object; `null`, a list or a number exits
+  2 (`null` used to read as "no baseline" and switch regression detection off).
+- **baseline entries** must carry `band_2sigma` (a missing band is unknown
+  noise, not zero), and `band_method: mad` rows need a `median`. Either gap
+  is INVALID_BASELINE.
+- **decision**, with `L = gain - t * SE`:
+  - `gain < -margin` → REGRESSION
+  - `L < -margin` → INSUFFICIENT_EVIDENCE
+  - otherwise → PASS
+
+On hard rows, REGRESSION and INSUFFICIENT_EVIDENCE BLOCK (exit 1). On soft
+rows they WARN.
+
+**Judge validity and critical rows also apply without per-item data:**
+
+- An `llm_judge` row, unless it is monitor_only, gates only after its judge
+  is calibrated:
+  - Supply `--judge-calibration` (JSON: `{metric: [{id, human, judge}]}`).
+    An items file that carries `judge_calibration` is refused (exit 2): it
+    is written by the run under test and must not certify its own judge.
+  - At least 100 human-labelled items (50 ran slightly anticonservative).
+  - Cohen's kappa one-sided 95% bootstrap lower bound at least
+    `judge_kappa_min` (default 0.60).
+  - Otherwise the verdict is INSUFFICIENT_EVIDENCE or JUDGE_INVALID.
+- A `critical: true` row without `--items` is INSUFFICIENT_EVIDENCE. An
+  aggregate rate cannot show the absence of new critical failures.
+
+What this means for you:
+
+- **Every gating row with a baseline** now needs item evidence to PROMOTE
+  (`--items`, or `item_uncertainty: binomial` with `<metric>__n`) or a
+  reviewed `deterministic: true`. Without it the verdict is
+  INSUFFICIENT_EVIDENCE, and the gate says which evidence is missing. Mark a
+  row deterministic only when the scored items ARE the population you care
+  about (a fixed test suite), not a sample of it, AND the candidate is
+  replay-deterministic like the baseline: the gate takes run noise only from
+  the baseline, so a deterministic baseline with a stochastic candidate (a
+  temperature or serving change) passed 58-65% of true regressions at the
+  margin in independent simulation. Rows with no baseline keep
+  1.x threshold-only behaviour. `/eval-prove` has no baseline comparison and
+  is unaffected. **Expect your gate to go INSUFFICIENT_EVIDENCE on upgrade
+  until your eval emits per-item results or item counts AND the registry
+  declares how the items behave** (`independent_items: true`, or
+  `max_cluster_size` with a cluster label on every item; `scale` or `range`
+  for `--items`).
+- **Hand-written or single-run baselines** (no `n_runs`, or `--allow-single`)
+  now make every comparison INSUFFICIENT_EVIDENCE. Rebuild them with
+  `/eval-baseline`. The baseline now records each metric's run count `n`.
+- **Without `ni_margin`** the margin is `noise_band`. That is never wider
+  than the 1.x band, and uncertainty only subtracts, so the new rule is
+  never looser than 1.x. A property test checks this on 5,000 random cases.
+- **Noisy metrics with a small margin** BLOCK as INSUFFICIENT_EVIDENCE where
+  1.x PROMOTEd. That is the fix. One candidate run can certify about
+  `t * sigma * sqrt(1 + 1/n)` plus the observed drop.
+- **The plugin-eval profile's `llm_judge` rows** now need a judge
+  calibration file, or a reviewed demotion to monitor_only.
+- **Boundary.** A drop exactly equal to the margin is tolerated, within a
+  relative 1e-9.
+
+**Migrating a noisy row:** choose one.
+
+- Set `ni_margin` to the largest drop you can accept. This is a product
+  decision, written down and reviewed. Diff-lint flags it as WEAKENING when
+  it is wider than the old effective margin.
+- Add baseline runs.
+- Add items: `item_uncertainty: binomial` plus `<metric>__n` and
+  `independent_items: true`, or `--items` with `scale`/`range` and
+  `independent_items: true` or `max_cluster_size`.
+- Pin `eval-conductor==1.4.4` until you decide. Pinning keeps the defect.
+
+**GitHub Action users:**
+
+- `action.yml` installs the latest release when `version` is empty. Once
+  2.0.0 is on PyPI, `@v1` users get it unless they pin `version: "<2"`.
+- Before publishing, the maintainer should make the `v1` tag install `<2`
+  and cut a `v2` tag.
+
+### New: paired item-level checks (`core/paired.py`, `--items`)
+
+`/eval-gate --items evals/items.json` (and `/eval-explain --items ...`) runs
+the aggregate rule **and** paired checks on per-item results scored by both
+baseline and candidate.
+
+An items file can only add BLOCKs. The safeguards:
+
+- The candidate arm's mean must equal the candidate's reported score.
+- The items file's `manifest` must equal the candidate's when the candidate
+  has one.
+
+Per row:
+
+- **`scale: binary` rows without clusters.** Exact, distribution-free paired
+  bound from the discordant counts:
+  `CP_lower(gains, n, a/2) - CP_upper(losses, n, a/2)`.
+- **`range` rows, and any clustered row.** Empirical Bernstein bound
+  (Maurer & Pontil 2009) on the item-weighted change, via the ratio
+  `Z_j = D_j - theta * s_j` over clusters, with width `2 * range *
+  max_cluster_size`. It is valid at any n for any distribution inside the
+  declared range and cluster-size bound, assuming clusters are independent
+  draws. The bootstrap and t bounds of the first draft are no longer used.
+- **All quality rows:**
+  - Fewer than 30 clusters → INSUFFICIENT_EVIDENCE.
+  - The row must declare `independent_items: true` or `max_cluster_size`
+    (reviewed). Unlabelled clustered losses passed the exact bound 24-33% of
+    the time when independence was assumed. Critical rows need the same
+    declaration; with `max_cluster_size` their failure-rate bound is the
+    empirical Bernstein bound over clusters (an item-level bound passed
+    6-32% of clustered failure rates up to 2 × r_max). It needs many
+    clusters: 1,723 documents of 10 to certify r_max 0.01 with zero
+    failures.
+  - A row that keeps `item_uncertainty: binomial` but declares
+    `max_cluster_size` is judged by the paired cluster-aware check under
+    `--items`.
+  - Items with a `cluster` key need a reviewed `max_cluster_size`; a larger
+    cluster is INVALID_MEASUREMENT. The observed largest cluster is not a
+    bound: a rare all-loss cluster absent from the sample passed 34-99% of
+    the time when it was used.
+  - The row must declare `scale: binary` or `range: [lo, hi]`. Nothing is
+    inferred from the values (a 0/100 score or one partial-credit item used
+    to switch a 0/1 row to a weaker method). Undeclared →
+    INSUFFICIENT_EVIDENCE; a value outside → INVALID_MEASUREMENT.
+  - The items' baseline arm must average within 1.5 × `band_2sigma` of the
+    baseline centre, else INVALID_BASELINE.
+  - Every item must carry the metric in both arms; an item missing it is
+    INVALID_MEASUREMENT.
+  - Every row must pass (intersection-union), so no multiplicity correction
+    is needed for PROMOTE.
+- **`critical: true` rows** (hard, lower_better, values 0/1, threshold =
+  r_max in (0, 1)):
+  - Any item the baseline passed and the candidate fails is a
+    CRITICAL_FAILURE.
+  - Otherwise the failure-rate upper bound must be at most r_max:
+    Clopper-Pearson one-sided 95% with `independent_items: true`, or the
+    empirical Bernstein bound over clusters with `max_cluster_size`. With
+    neither declared the row is INSUFFICIENT_EVIDENCE, reported after the
+    new-failure and observed-rate checks.
+- **Receipts** hash the items file (`inputs.items_sha256`).
+
+### Other changes
+
+- **`Verdict` gains fields:** `code`, `margin` and `lower_bound`. They have
+  defaults, so positional constructors still work. `compare.decision_code()`
+  returns `INSUFFICIENT_EVIDENCE` when every BLOCK is an insufficiency, and
+  the gate prints `DECISION: BLOCK  [INSUFFICIENT_EVIDENCE: ...]`. The exit
+  code is unchanged.
+- **`Verdict.band`** is now the measured run-noise band (2-sigma). The gate
+  table shows `noise` and `margin` columns.
+- **Receipts:** verdicts carry `code`, `margin` and `lower_bound`. The schema
+  stays `eval-receipt/v1`. Old and new receipts verify in one chain.
+- **Registry lint** validates the new fields:
+  - `scale` (`binary`), `range` ([lo, hi], lo < hi, not both);
+  - `independent_items` (bool), `max_cluster_size` (whole number >= 1), not
+    both;
+  - `deterministic` (bool); names ending in `__n` are reserved;
+  - `ni_margin` (>= 0);
+  - `item_uncertainty` (`binomial`);
+  - `critical` (bool; hard, lower_better, 0 < threshold < 1);
+  - `judge_kappa_min` (llm_judge only, in (0, 1]).
+- **Diff lint:** these changes are WEAKENING:
+  - widening the effective margin, including a first `ni_margin` wider than
+    `noise_band`;
+  - adding or changing `item_uncertainty` (since item evidence is required,
+    it can unlock a PASS; removing it is now stricter);
+  - unmarking `critical`;
+  - lowering `judge_kappa_min`;
+  - moving `method` off `llm_judge`;
+  - setting `deterministic: true`, narrowing `range`, changing `scale` or
+    `band_method`;
+  - setting `independent_items: true`; adding, lowering or removing
+    `max_cluster_size`.
+- **Bad input exits 2** instead of crashing. This covers a huge integer
+  score (including over 4,300 digits), deeply nested JSON, an items path
+  that is a directory, a bad calibration file, and an items file in which
+  no item carries a registry metric. `/eval-explain` runs the same checks
+  in the same order with the same exit codes as the gate.
+- **Receipts** also hash the judge calibration file
+  (`inputs.judge_calibration_sha256`). `eval_receipt verify` checks the
+  chain, not that the hashed input files are unchanged.
+- **`--items` without a baseline** prints the same warning as the aggregate
+  path.
+- **`/eval-init`** vendors `paired.py`.
+- **Existing tests that pinned the defective behaviour were changed:**
+  - "measured band overrides registry band" now asserts BLOCK.
+  - The sigma-band outlier case is now INSUFFICIENT_EVIDENCE.
+  - The end-to-end "in-band candidate promotes" now promotes a clearly
+    non-worse candidate and asserts INSUFFICIENT_EVIDENCE for the old one.
+  - Test baselines now carry run counts.
+
+  Each change is commented in place.
+
+### Evidence and known limits (for independent statistical review)
+
+**Simulated false-PASS rate** at true change = -margin. Nominal is 5%.
+Round 3 results are from the head that adds the empirical Bernstein path;
+the "before" column is the independent statistical review of the previous
+head (eb48e86).
+
+| Path | Design | Before (eb48e86) | Now |
+|---|---|---|---|
+| Aggregate | 3 identical baseline runs (band 0), N = 50-1000 items | 48.5%-53.4% | 0% (INSUFFICIENT_EVIDENCE unless `deterministic: true`) |
+| Aggregate | fixed items, near-deterministic runs (small nonzero band), no item evidence | 11.9%-34.6% (a1480f9) | 0% (same rule; CI asserts ≤ α + 2 SE) |
+| Paired 0/1, clusters | rare unseen all-loss cluster of 50, k = 400 | 63%-66% (a1480f9) | 0% with declared `max_cluster_size` (CI) |
+| Paired continuous | rare 0.8 losses (mixture) | 9.4%-15.6% (n = 30-150) | 0% (n = 600-4,000, 200 reps each) |
+| Paired continuous | left-skew lognormal losses | 9.6%-23.9% (n = 30-150) | 0% (n = 600-4,000, 200 reps each) |
+| Paired 0/1, clusters | size predicts loss (90% singletons, 10% of 50) | 42%-56% (k = 100-150) | 0% (k = 150 and 400, 200 reps each) |
+| Paired 0/1 | rare one-directional losses, independent items | 0%-2.6% | unchanged (exact bound) |
+| Aggregate | normal run noise, n_runs 2-10 | 4.3%-5.0% | unchanged |
+| Aggregate | pass rate judged on run noise only | 4.7%-9.0% (worst near p = 0.95) | cannot PASS unless `deterministic: true` (assumes a deterministic candidate too; see above) |
+| Aggregate | `item_uncertainty: binomial`, run count recorded (≥ 2), independent items | — | 3.1%-5.6% (6.65% at N = 50, margin 0.02; 5.5-6.2% near p = 0.99) |
+
+CI asserts the round-3 designs at ≤ α + 2 SE (`tests/test_round3_review_fixes.py`).
+
+**Power of the empirical Bernstein path** (margin 0.05, range width 1,
+unchanged candidate): it needs at least 346 clusters even with zero
+variance, and about 346 × max_cluster_size / mean cluster size when sizes
+vary, so declare the tightest true size bound. Equal clusters of 5 with 1%
+item discordance each way: about 30% at 400 clusters, 100% at 600-800 (the
+old cluster-count exact bound managed 2.8% at 1,500). The "0%" false-PASS
+rows for clustered designs at k = 150-400 have near-zero power too; an
+independent review confirmed 0% at k = 6,000-10,000 where power is 100%. With item noise sd 0.05 it PROMOTEd 50% at 400 items and 100% at
+800; with sd 0.15, 5% at 400 and 100% at 800. A wider declared range needs
+proportionally more items; declare the tightest range the metric can take.
+
+Known limits:
+
+- **`deterministic: true` rows** are judged on baseline run noise only. They
+  assume the candidate has the baseline's variance: up to 9.0% near
+  p = 0.95 when both are stochastic, and 58-65% when the baseline is
+  deterministic and the candidate is not. Use item evidence where you can.
+- **Item independence is declared, not verified.** `independent_items: true`
+  and cluster labels come from reviewed config and the producer. Clustered
+  losses declared independent passed 7.5-33% in simulation.
+- **Best-of-N candidate runs.** Running the candidate eval several times and
+  gating only the best run is not visible to the gate or its receipts.
+- **Agresti-Caffo item variance is unpaired.** With negatively paired
+  failures (disjoint failure sets) it ran up to about 12% at p ≈ 0.5
+  (6-8% at p 0.8-0.9) in adversarial simulation. Use `--items` for a
+  paired check of pass rates where that matters.
+- **Judge validity bootstrap** runs about 5.7% at true kappa 0.60 and
+  balanced labels (within error elsewhere).
+- **The exact paired 0/1 bound is conservative.** With many discordant pairs
+  (independent arms at p = 0.85) it needs about 1,500 items to certify a
+  0.05 margin. Real paired evals are usually more correlated and need fewer.
+- **Empirical Bernstein path.** Conservative and costly in items, more so
+  with unequal clusters. It is only as valid as the declared range and
+  `max_cluster_size`, and it assumes clusters are independent. Betting
+  confidence sequences (Waudby-Smith & Ramdas) are tighter and are the next
+  step if power matters. A row that declares `max_cluster_size`
+  requires a cluster label on every item; whether the labels are TRUE
+  remains a "consistency, not honesty" limit.
+- **Repeated gating.** Each run is a 5% test; re-running the gate until it
+  passes inflates the false-PASS rate. Receipts make retries visible.
+- **Zero-new-critical-failure rule.** It assumes deterministic replay, or a
+  per-item majority over repeats. With independent single stochastic runs,
+  spurious flips will BLOCK.
+- **Producer-supplied counts and scores.** `<metric>__n` and per-item scores
+  come from your eval. The gate checks consistency (k/n integrality, equal
+  counts, candidate items equal to the candidate score, manifests) but not
+  honesty. The items baseline arm must match `baseline.json` in its mean
+  (within 1.5 × band), which catches an arm forged to hide failures by
+  moving the mean. It cannot catch one that swaps WHICH items failed at the
+  same mean; storing per-item baseline hashes with the baseline would.
+- **Judge validity.** It checks agreement (kappa) on the calibration set
+  supplied. Not implemented:
+  - bias checks on each arm;
+  - double scoring and disagreement routing;
+  - judge miss rate on human-labelled critical failures;
+  - weighted kappa.
+- **Bootstrap cost.** The kappa bootstrap (judge validity) costs about 12 s
+  for 5,000 calibration rows; with `--items` it now runs once.
+- **Judge calibration** is keyed by metric name only; nothing ties it to a
+  judge model or prompt version. Version the calibration file with the judge.
+- **Self-approval.** Diff-lint cannot stop a registry owner from choosing
+  an oversized margin. It can only make the choice visible.
+
 ## 1.4.4 — 2026-11-19
 
 ### Fail-closed gaps (audit, Nov 2026)

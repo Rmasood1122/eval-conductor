@@ -1,9 +1,22 @@
 # ============================================================
 # METRIC REGISTRY — single source of truth for your release gate.
 # EDIT THIS: replace the starter metrics with what YOUR system measures.
-# Every metric: direction, threshold, noise_band (floor; the gate uses the
-# LARGER of this and the measured band from the baseline), blocking
+# Every metric: direction, threshold, noise_band, blocking
 # (hard|soft|monitor_only).
+# noise_band is the largest drop vs baseline you tolerate (2.0.0), unless the
+#   row sets ni_margin, which then takes its place. Measured noise from the
+#   baseline never widens it: it is uncertainty, and a drop that cannot be
+#   shown smaller than the margin BLOCKs as INSUFFICIENT_EVIDENCE.
+# Optional item_uncertainty: binomial — for single-run pass rates; the eval
+#   must also emit <metric>__n (items scored).
+# Every gating row with a baseline needs item evidence to PROMOTE
+#   (item_uncertainty, or /eval-gate --items) or a reviewed deterministic: true
+#   (only when the scored items ARE the population, e.g. a fixed test suite).
+#   Without it the verdict is INSUFFICIENT_EVIDENCE.
+# With --items, declare the possible values: scale: binary (0/1) or
+#   range: [lo, hi], and independent_items: true or max_cluster_size
+#   (items then carry a cluster key). Binomial rows need independent_items too.
+#   The gate never infers them from the run.
 # Optional band_method: sigma (default, mean ± 2σ) or mad (median ± 2·1.4826·MAD).
 #   Use mad for pass-rates and anything bounded near 0 or 1 — the Gaussian band
 #   is the wrong shape there and one outlier run can blow it up.

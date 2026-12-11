@@ -35,6 +35,18 @@ What "weakening" means, per field (direction-aware):
              (the opposite tightens the gate -> allowed)
   blocking   hard > soft > monitor_only; any move DOWN     -> WEAKENING
   noise_band widened (increased)                           -> WEAKENING
+  ni_margin  effective margin (ni_margin, else noise_band) widened,
+             including a first adoption wider than noise_band   -> WEAKENING
+  item_uncertainty  added or changed (can unlock a PASS)   -> WEAKENING
+  critical   true -> false                                 -> WEAKENING
+  judge_kappa_min  lowered (absent counts as 0.6)          -> WEAKENING
+  method     llm_judge -> anything else (drops judge validity) -> WEAKENING
+  deterministic  set true (item sampling no longer required)  -> WEAKENING
+  range      narrowed (tighter paired bound)               -> WEAKENING
+  scale      any change (changes the paired method)        -> WEAKENING
+  band_method any change (moves the baseline centre)       -> WEAKENING
+  max_cluster_size  added, lowered or removed              -> WEAKENING
+  independent_items set true (no clustering correction)    -> WEAKENING
   online     true -> false (gate stops running in prod)    -> WEAKENING
   removed    a metric row deleted                          -> WEAKENING
   added      a new metric row                              -> NEUTRAL (safe)
@@ -156,6 +168,100 @@ def diff_rows(old_row: dict, new_row: dict) -> list[Change]:
         changes.append(Change(name, "noise_band", old_row.get("noise_band"),
                               new_row.get("noise_band"), kind,
                               f"noise_band {oban} -> {nban}"))
+
+    # effective non-inferiority margin (2.0.0): ni_margin, else noise_band.
+    # Tracked whenever either side sets ni_margin, so a first adoption of a
+    # margin wider than the old noise_band is caught, and so is removing a
+    # margin that was tighter than noise_band.
+    if "ni_margin" in old_row or "ni_margin" in new_row:
+        om = _num(old_row.get("ni_margin", old_row.get("noise_band")))
+        nm = _num(new_row.get("ni_margin", new_row.get("noise_band")))
+        if om != nm:
+            kind = ("WEAKENING" if (om is None or nm is None or nm > om)
+                    else "STRENGTHENING")
+            changes.append(Change(name, "ni_margin", old_row.get("ni_margin"),
+                                  new_row.get("ni_margin"), kind,
+                                  f"effective margin {om} -> {nm}"))
+
+    # item_uncertainty: since 2.0.0 round 4 a row needs item evidence to PASS,
+    # so ADDING it can unlock a PASS (on its own Agresti-Caffo assumptions);
+    # removing it makes the row stricter (round-7 review).
+    oi, ni = old_row.get("item_uncertainty"), new_row.get("item_uncertainty")
+    if oi != ni:
+        kind = ("WEAKENING" if ni is not None else "STRENGTHENING")
+        changes.append(Change(name, "item_uncertainty", oi, ni, kind,
+                              f"item_uncertainty {oi!r} -> {ni!r}"))
+
+    # critical: un-marking a critical row turns off the zero-new-failures rule
+    oc, nc = old_row.get("critical") is True, new_row.get("critical") is True
+    if oc != nc:
+        changes.append(Change(name, "critical", oc, nc,
+                              "WEAKENING" if oc else "STRENGTHENING",
+                              f"critical {oc} -> {nc}"))
+
+    # method: leaving llm_judge drops the judge-validity requirement
+    om_, nm_ = old_row.get("method"), new_row.get("method")
+    if om_ == "llm_judge" and nm_ != "llm_judge":
+        changes.append(Change(name, "method", om_, nm_, "WEAKENING",
+                              f"method {om_!r} -> {nm_!r} — the judge-validity "
+                              "check no longer applies"))
+
+    # deterministic: asserting determinism lets a zero band decide on the
+    # point estimate (EVAL-NC-001 round 3)
+    od_, nd_ = old_row.get("deterministic") is True, new_row.get("deterministic") is True
+    if od_ != nd_:
+        changes.append(Change(name, "deterministic", od_, nd_,
+                              "WEAKENING" if nd_ else "STRENGTHENING",
+                              f"deterministic {od_} -> {nd_}"))
+
+    # range: a narrower declared range tightens the paired bound
+    orr, nrr = old_row.get("range"), new_row.get("range")
+    if orr != nrr:
+        def _span(r):
+            try:
+                return float(r[1]) - float(r[0])
+            except (TypeError, ValueError, IndexError):
+                return None
+        os_, ns_ = _span(orr), _span(nrr)
+        weaker = nrr is not None and (os_ is None or ns_ is None or ns_ < os_)
+        changes.append(Change(name, "range", orr, nrr,
+                              "WEAKENING" if weaker else "STRENGTHENING",
+                              f"range {orr!r} -> {nrr!r}"))
+
+    om_c, nm_c = _num(old_row.get("max_cluster_size")), _num(new_row.get("max_cluster_size"))
+    if om_c != nm_c:
+        # Removing it drops the cluster-label requirement (round-5 review).
+        # Adding it can unlock a PASS (a row without it is INSUFFICIENT on the
+        # paired path), and max_cluster_size: 1 asserts independence: only an
+        # increase of an existing bound is STRENGTHENING (round-6 review M1).
+        weaker = (nm_c is None) or om_c is None or nm_c < om_c
+        changes.append(Change(name, "max_cluster_size", om_c, nm_c,
+                              "WEAKENING" if weaker else "STRENGTHENING",
+                              f"max_cluster_size {om_c} -> {nm_c}"))
+
+    oi_, ni_ = old_row.get("independent_items") is True, new_row.get("independent_items") is True
+    if oi_ != ni_:
+        changes.append(Change(name, "independent_items", oi_, ni_,
+                              "WEAKENING" if ni_ else "STRENGTHENING",
+                              f"independent_items {oi_} -> {ni_}"))
+
+    for key, why in (("scale", "changes the paired bound"),
+                     ("band_method", "moves the baseline centre")):
+        if old_row.get(key) != new_row.get(key):
+            changes.append(Change(name, key, old_row.get(key), new_row.get(key),
+                                  "WEAKENING", f"{key} {old_row.get(key)!r} -> "
+                                  f"{new_row.get(key)!r} — {why}"))
+
+    # judge_kappa_min: a lower bar accepts a less reliable judge
+    ok_, nk = _num(old_row.get("judge_kappa_min")), _num(new_row.get("judge_kappa_min"))
+    if ok_ != nk and (ok_ is not None or nk is not None):
+        from_default = 0.6 if ok_ is None else ok_
+        to_default = 0.6 if nk is None else nk
+        if from_default != to_default:
+            changes.append(Change(name, "judge_kappa_min", ok_, nk,
+                                  "WEAKENING" if to_default < from_default
+                                  else "STRENGTHENING",
+                                  f"judge_kappa_min {from_default} -> {to_default}"))
 
     # online: a gate that stops running online stops catching prod regressions
     oo, no = old_row.get("online"), new_row.get("online")

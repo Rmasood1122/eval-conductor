@@ -15,8 +15,11 @@ This runs the SAME decision logic as `/eval-gate`, so it can never disagree
 with the gate — it only adds the diagnosis. Relay it faithfully:
 
 - For each non-PASS metric it states what the metric measures, whether this
-  is an **absolute threshold breach** or a **regression beyond the measured
-  noise band**, and how far past the line in the metric's own units.
+  is an **absolute threshold breach**, a **regression beyond the reviewed
+  margin**, or **INSUFFICIENT_EVIDENCE** (the data cannot rule out a drop
+  larger than the margin: more items, item counts or `--items`, not a wider
+  band), and how far past the line in the metric's own units.
+- Pass the same `--items` and `--judge-calibration` files the gate used.
 - It names the one legitimate fix (find and repair the change that made the
   system worse; or, if the bar itself is wrong, a reviewed registry change
   with a justification in `evals/registry_changes.yaml`).

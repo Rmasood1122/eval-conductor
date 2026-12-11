@@ -87,16 +87,30 @@ placeholder evidence three times (preserved in the committed ledger) and found t
 - **Stale baseline / tampered registry → BLOCK.** The registry hash is recomputed
   from disk, so editing it after the baseline can't ride a stale attestation.
 - **Partial eval run → refused.** A run cut short by a cost ceiling gates nothing.
+- **"Not significantly worse" is not a pass (2.0.0).** A hard metric PROMOTEs only
+  when the one-sided 95% lower bound on its change clears the reviewed margin
+  (`ni_margin`, else `noise_band`). Measured noise and item-sampling error can only
+  make the gate stricter; when the data can't rule out a drop bigger than the margin
+  the verdict is `INSUFFICIENT_EVIDENCE` and the release blocks. An LLM-judged row
+  can't gate until its judge is calibrated against human labels (Cohen's kappa,
+  `--judge-calibration`, a reviewed file; never from the run's own output). Run
+  noise never measures which items were sampled, so a row with a baseline needs
+  item evidence (`--items`, or item counts) plus a reviewed declaration of how
+  its items behave (`independent_items: true`, or `max_cluster_size` with a
+  cluster label per item), or a reviewed `deterministic: true`.
+  With per-item results, `--items` ADDS paired checks (exact for independent 0/1
+  items, an empirical Bernstein bound for declared ranges and clusters) and blocks on any new
+  critical failure; it can never turn a BLOCK into a PROMOTE. See CHANGELOG 2.0.0 for what changed and how to migrate.
 - **Zero tests executed → 0.0, not 1.0** in the gate; and `/eval-prove` refuses
   it outright (CANNOT PROVE) — a run that measured nothing is never a green badge.
 
 ```
 $ /eval-gate
 
-metric          block      cand     base    band  status  reason
-test_pass_rate  hard     0.6667      -    0.0000  BLOCK   threshold breach: 0.6667 vs 1.0 (higher_better)
-test_count      hard     3.0000      -    0.0000  PASS    ok
-test_failures   hard     1.0000      -    0.0000  BLOCK   threshold breach: 1.0000 vs 0.0 (lower_better)
+metric          block      cand     base   noise  margin  status  reason
+test_pass_rate  hard     0.6667      -    0.0000  0.0000  BLOCK   threshold breach: 0.6667 vs 1.0 (higher_better)
+test_count      hard     3.0000      -    0.0000  0.0000  PASS    ok
+test_failures   hard     1.0000      -    0.0000  0.0000  BLOCK   threshold breach: 1.0000 vs 0.0 (lower_better)
 
 DECISION: BLOCK            (exit 1 — CI stops here)
 ```
@@ -141,6 +155,11 @@ Honesty is the product, so here are the limits in plain sight:
   *enough*. A pre-committed weak bar is still weak. A shared-secret key can't stop its
   holder backdating the timestamp, which is why ordering rests on pushed history, not
   the clock.
+- A **PROMOTE** on a noisy or LLM-judged metric proves non-inferiority under the
+  gate's statistical model (Student t on run noise, Agresti-Caffo for item counts,
+  exact Clopper-Pearson bounds for independent paired 0/1 items, an empirical
+  Bernstein bound for clustered items and declared ranges) at the margin your registry sets. It does **not** prove the margin is the right one, that your items
+  represent production traffic, or that the producer of the scores was honest.
 - A **green `/eval-prove` badge** proves "not worse than before," not "good." The badge
   always shows the test count so it can't imply coverage it doesn't have.
 

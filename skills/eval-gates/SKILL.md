@@ -47,10 +47,22 @@ One registry file is the single source of truth: name, direction
 4. **Registry typos.** `lower_beter` silently disables a gate if the loader
    defaults unknown values. Schema-lint the registry (enums, required keys,
    no unknown keys) and refuse to run on any error.
-5. **Zero-width bands on noisy metrics.** Regression bands must be
-   max(declared band, measured 2-sigma from N≥3 baseline runs). A guessed
-   band produces either false blocks or false confidence — both discredit
-   the gate.
+5. **Noise read as tolerance.** "Not significantly worse" is not "safe".
+   If measured noise WIDENS the allowed drop, a noisier eval passes more
+   easily (eval-conductor < 2.0.0 had exactly this bug, EVAL-NC-001). The
+   tolerated drop (`ni_margin`, else `noise_band`) is a reviewed registry
+   decision; measured noise (2-sigma from N≥3 baseline runs) and
+   item-sampling error are UNCERTAINTY that can only make the gate
+   stricter. PASS needs the one-sided 95% lower bound on the change to
+   clear the margin; otherwise the verdict is INSUFFICIENT_EVIDENCE, which
+   blocks a hard row. When per-item results exist, judge them paired
+   (`--items`, with each row's `scale: binary` or `range` and
+   `independent_items: true` or `max_cluster_size` declared): exact
+   or distribution-free bounds, zero new critical failures, and an LLM
+   judge only gates after Cohen's kappa (lower bound ≥ 0.60 on ≥ 100
+   human-labelled items, from a reviewed calibration file — never from the
+   run under test). Identical baseline runs (band 0) are not evidence of
+   zero uncertainty: the items were still a sample.
 6. **Baseline refreshed while red.** Rebuilding the baseline to make a
    failing candidate pass is threshold-editing in disguise.
 
