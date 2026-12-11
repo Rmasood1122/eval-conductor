@@ -58,7 +58,7 @@ One registry file is the single source of truth: name, direction
    blocks a hard row. When per-item results exist, judge them paired
    (`--items`, with each row's `scale: binary` or `range` declared): exact
    or distribution-free bounds, zero new critical failures, and an LLM
-   judge only gates after Cohen's kappa (lower bound ≥ 0.60 on ≥ 50
+   judge only gates after Cohen's kappa (lower bound ≥ 0.60 on ≥ 100
    human-labelled items, from a reviewed calibration file — never from the
    run under test). Identical baseline runs (band 0) are not evidence of
    zero uncertainty: the items were still a sample.

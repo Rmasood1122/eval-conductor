@@ -45,6 +45,7 @@ What "weakening" means, per field (direction-aware):
   range      narrowed (tighter paired bound)               -> WEAKENING
   scale      any change (changes the paired method)        -> WEAKENING
   band_method any change (moves the baseline centre)       -> WEAKENING
+  max_cluster_size  lowered (narrower paired bound)        -> WEAKENING
   online     true -> false (gate stops running in prod)    -> WEAKENING
   removed    a metric row deleted                          -> WEAKENING
   added      a new metric row                              -> NEUTRAL (safe)
@@ -223,6 +224,13 @@ def diff_rows(old_row: dict, new_row: dict) -> list[Change]:
         changes.append(Change(name, "range", orr, nrr,
                               "WEAKENING" if weaker else "STRENGTHENING",
                               f"range {orr!r} -> {nrr!r}"))
+
+    om_c, nm_c = _num(old_row.get("max_cluster_size")), _num(new_row.get("max_cluster_size"))
+    if om_c != nm_c:
+        weaker = nm_c is not None and (om_c is None or nm_c < om_c)
+        changes.append(Change(name, "max_cluster_size", om_c, nm_c,
+                              "WEAKENING" if weaker else "STRENGTHENING",
+                              f"max_cluster_size {om_c} -> {nm_c}"))
 
     for key, why in (("scale", "changes the paired bound"),
                      ("band_method", "moves the baseline centre")):

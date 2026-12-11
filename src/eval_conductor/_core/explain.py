@@ -3,8 +3,9 @@
 Runs the SAME `decide()` the gate runs (never a second opinion), then for
 every non-PASS metric says, in order:
   1. what the metric is and which way "better" points
-  2. what happened — threshold breach (absolute) vs regression (relative to
-     the baseline, beyond the noise band) vs invalid/missing measurement
+  2. what happened — threshold breach (absolute) vs regression (a drop beyond
+     the reviewed margin) vs INSUFFICIENT_EVIDENCE (not shown inside the
+     margin) vs invalid/missing measurement
   3. how far past the line, in the metric's own units
   4. the ONE legitimate fix, and the moves that are theater (threshold edit,
      band widening, tier downgrade, metric deletion, "refresh the baseline"
@@ -171,7 +172,7 @@ def main(argv: list[str] | None = None) -> int:
         print(missing_candidate_help(cp, rp), file=sys.stderr); return 2
     try:
         raw = json.loads(cp.read_text())
-    except (ValueError, RecursionError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         print(f"FAIL: candidate {cp} is not valid JSON ({exc})", file=sys.stderr)
         return 2
     try:
@@ -182,9 +183,13 @@ def main(argv: list[str] | None = None) -> int:
     if bp.exists():
         try:
             baseline = json.loads(bp.read_text())
-        except (ValueError, RecursionError) as exc:
+        except (OSError, ValueError, RecursionError) as exc:
             print(f"FAIL: baseline {bp} is not valid JSON ({exc}) — regenerate it "
                   "with the baseline runner", file=sys.stderr)
+            return 2
+        if not isinstance(baseline, dict):
+            print(f"FAIL: baseline {bp} must be a JSON object, got "
+                  f"{type(baseline).__name__} — regenerate it", file=sys.stderr)
             return 2
 
     stale = manifest_mismatch(raw, baseline)
@@ -193,7 +198,7 @@ def main(argv: list[str] | None = None) -> int:
               f"   {stale}\n   fix: re-run the baseline AND candidate against the same "
               "registry/dataset; a baseline from a different setup gates nothing.")
         return 1
-    tampered = registry_hash_mismatch(raw, rp) if rp.exists() else None
+    tampered = registry_hash_mismatch(raw, rp) if rp.is_file() else None
     if tampered:
         print("DECISION: BLOCK (before judging any metric)\n"
               f"   {tampered}\n   fix: the registry on disk is not the one this candidate "

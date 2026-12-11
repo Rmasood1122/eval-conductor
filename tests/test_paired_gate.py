@@ -86,7 +86,8 @@ def test_clustering_widens_the_bound():
     base = [1] * 600
     cand = [0 if rng.random() < 0.03 else 1 for _ in range(600)]
     flat = judge(ACC, items(base, cand))
-    clustered = judge(ACC, items(base, cand, clusters=[f"c{i // 10}" for i in range(600)]))
+    clustered = judge({**ACC, "max_cluster_size": 10},
+                      items(base, cand, clusters=[f"c{i // 10}" for i in range(600)]))
     # items in a cluster share fate in real data; here they don't, but the
     # bound must still be computed over 60 clusters, not 600 items
     assert "60 clusters" in clustered.reason and "600 clusters" in flat.reason
@@ -101,7 +102,7 @@ def test_correlated_clusters_cannot_pass_as_independent_items():
             base.append(1)
             cand.append(0 if bad else 1)
             cl.append(f"conv{c}")
-    wide = {**ACC, "ni_margin": 0.3}
+    wide = {**ACC, "ni_margin": 0.3, "max_cluster_size": 10}
     as_items = judge(wide, items(base, cand))
     as_clusters = judge(wide, items(base, cand, clusters=cl))
     assert as_clusters.lower_bound < as_items.lower_bound
@@ -427,7 +428,8 @@ def _rare_loss(n, margin, reps, seed, cluster=1):
                 base.append(1)
                 cand.append(0 if (lost if cluster > 1 else rng.random() < margin) else 1)
                 cl.append(f"c{c}")
-        v = judge_paired({**ACC, "ni_margin": margin}, items(base, cand,
+        v = judge_paired({**ACC, "ni_margin": margin, "max_cluster_size": cluster},
+                         items(base, cand,
                          clusters=cl if cluster > 1 else None), {},
                          n_boot=500, seed=r)
         passes += v.status == "PASS"
@@ -524,3 +526,14 @@ def test_cli_paired_receipt_hashes_the_items_file(tmp_path):
     rec = json.loads(next((tmp_path / "evals/receipts").rglob("*.json")).read_text())
     codes = [v["code"] for v in rec["verdicts"]]
     assert rec["inputs"]["items_sha256"] and codes == ["DEFERRED_TO_ITEMS", "OK"]
+
+
+def test_clustered_items_need_a_declared_size_bound():
+    # Round-3 reviews: the observed largest cluster is not a bound on the
+    # population; a rare all-loss cluster of 50 absent from the sample passed
+    # 34-66% of the time. The bound is now declared and enforced.
+    its = items([1] * 400, [1] * 400, clusters=[f"c{i // 2}" for i in range(400)])
+    v = judge(ACC, its)
+    assert v.code == "INSUFFICIENT_EVIDENCE" and "max_cluster_size" in v.reason
+    v = judge({**ACC, "max_cluster_size": 1}, its)
+    assert v.code == "INVALID_MEASUREMENT"

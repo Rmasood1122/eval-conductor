@@ -74,8 +74,16 @@ def registry_hash_mismatch(raw: object, registry_path: Path) -> str | None:
 
 
 def load_registry(path: Path) -> list[dict]:
+    """Parsed, linted registry rows. Every unreadable or malformed registry
+    raises ValueError (exit 2), except a missing file (FileNotFoundError)."""
     import yaml
-    rows = yaml.safe_load(path.read_text())
+    try:
+        rows = yaml.safe_load(path.read_text())
+    except FileNotFoundError:
+        raise
+    except (OSError, yaml.YAMLError, RecursionError, ValueError) as exc:
+        raise ValueError(f"registry {path} could not be read: "
+                         f"{type(exc).__name__}: {str(exc)[:200]}") from None
     errors = lint_registry(rows)
     if errors:
         raise ValueError("registry lint failed:\n  - " + "\n  - ".join(errors))
@@ -185,7 +193,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         raw = json.loads(cp.read_text())
-    except (ValueError, RecursionError) as exc:  # JSONDecodeError, huge ints
+    except (OSError, ValueError, RecursionError) as exc:  # JSONDecodeError, huge ints
         print(f"FAIL: candidate {cp} is not valid JSON ({exc}) — your eval run "
               f"must write a well-formed JSON file{_shape_hint(cp)}",
               file=sys.stderr)
@@ -201,16 +209,22 @@ def main(argv: list[str] | None = None) -> int:
     if bp.exists():
         try:
             baseline = json.loads(bp.read_text())
-        except (ValueError, RecursionError) as exc:
+        except (OSError, ValueError, RecursionError) as exc:
             print(f"FAIL: baseline {bp} is not valid JSON ({exc}) — regenerate it "
                   f"with the baseline runner", file=sys.stderr)
+            return 2
+        if not isinstance(baseline, dict):
+            # `null` used to read as "no baseline" and switch regression
+            # detection off (round-3 review MAJOR-2).
+            print(f"FAIL: baseline {bp} must be a JSON object, got "
+                  f"{type(baseline).__name__} — regenerate it", file=sys.stderr)
             return 2
 
     stale = manifest_mismatch(raw, baseline)
     if stale:
         print(f"\nDECISION: BLOCK — {stale}", file=sys.stderr)
         return 1
-    if rp.exists():
+    if rp.is_file():
         tampered = registry_hash_mismatch(raw, rp)
         if tampered:
             print(f"\nDECISION: BLOCK — {tampered}", file=sys.stderr)

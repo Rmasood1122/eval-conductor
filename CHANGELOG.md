@@ -39,11 +39,18 @@ separate:
 - **quantile**: Student t at `n-1` degrees of freedom, because sigma is
   estimated. With fewer than 2 baseline runs and no item variance, noise
   cannot be estimated, so the result is INSUFFICIENT_EVIDENCE.
-- **zero band**: when the baseline runs were identical (band 0) and there is
-  no item variance, nothing measures the uncertainty that remains (which
-  items were sampled). That is INSUFFICIENT_EVIDENCE unless the reviewed row
-  sets `deterministic: true` (diff-lint: WEAKENING) or the gate runs with
-  `--items`, where the paired check decides.
+- **item evidence**: run-to-run noise never measures which items were
+  sampled. So a row PASSes only when item sampling is measured
+  (`item_uncertainty: binomial` with `<metric>__n`, or `--items`, where the
+  paired check decides) or the reviewed row sets `deterministic: true`
+  (diff-lint: WEAKENING), meaning the scored items ARE the population.
+  Otherwise a row whose run-noise bound clears the margin is
+  INSUFFICIENT_EVIDENCE. A clear regression is still REGRESSION. With item
+  variance the quantile uses Welch-Satterthwaite degrees of freedom.
+  (Decided 11 Dec 2026 as the strict, fail-closed option; reversible
+  before merge, pending owner confirmation.)
+- **baseline file** must be a JSON object; `null`, a list or a number exits
+  2 (`null` used to read as "no baseline" and switch regression detection off).
 - **baseline entries** must carry `band_2sigma` (a missing band is unknown
   noise, not zero), and `band_method: mad` rows need a `median`. Either gap
   is INVALID_BASELINE.
@@ -62,7 +69,7 @@ rows they WARN.
   - Supply `--judge-calibration` (JSON: `{metric: [{id, human, judge}]}`).
     An items file that carries `judge_calibration` is refused (exit 2): it
     is written by the run under test and must not certify its own judge.
-  - At least 50 human-labelled items.
+  - At least 100 human-labelled items (50 ran slightly anticonservative).
   - Cohen's kappa one-sided 95% bootstrap lower bound at least
     `judge_kappa_min` (default 0.60).
   - Otherwise the verdict is INSUFFICIENT_EVIDENCE or JUDGE_INVALID.
@@ -71,14 +78,15 @@ rows they WARN.
 
 What this means for you:
 
-- **Metrics whose baseline runs were identical (band 0)** now BLOCK as
-  INSUFFICIENT_EVIDENCE unless you add item evidence (`--items`, or
-  `item_uncertainty: binomial` with `<metric>__n`) or mark the row
-  `deterministic: true` in a reviewed registry change. Mark a row
-  deterministic only when the scored items ARE the population you care
-  about (a fixed test suite), not a sample of it. A clear regression is
-  still reported as REGRESSION. `/eval-prove` has no baseline comparison
-  and is unaffected.
+- **Every gating row with a baseline** now needs item evidence to PROMOTE
+  (`--items`, or `item_uncertainty: binomial` with `<metric>__n`) or a
+  reviewed `deterministic: true`. Without it the verdict is
+  INSUFFICIENT_EVIDENCE, and the gate says which evidence is missing. Mark a
+  row deterministic only when the scored items ARE the population you care
+  about (a fixed test suite), not a sample of it. Rows with no baseline keep
+  1.x threshold-only behaviour. `/eval-prove` has no baseline comparison and
+  is unaffected. **Expect your gate to go INSUFFICIENT_EVIDENCE on upgrade
+  until your eval emits per-item results or item counts.**
 - **Hand-written or single-run baselines** (no `n_runs`, or `--allow-single`)
   now make every comparison INSUFFICIENT_EVIDENCE. Rebuild them with
   `/eval-baseline`. The baseline now records each metric's run count `n`.
@@ -123,19 +131,21 @@ An items file can only add BLOCKs. The safeguards:
 
 Per row:
 
-- **`scale: binary` rows, clusters all the same size (or none).** Exact,
-  distribution-free paired bound from the discordant counts:
-  `CP_lower(gains, n, a/2) - CP_upper(losses, n, a/2)`. With equal-size
-  clusters the same bound runs over clusters: a cluster with any loss counts
-  as lost, only an all-gained cluster as gained.
-- **`range` rows, and binary rows with unequal cluster sizes.** Empirical
-  Bernstein bound (Maurer & Pontil 2009) on the item-weighted change, via
-  the ratio `Z_j = D_j - theta * s_j` over clusters. It is valid at any n
-  for any distribution inside the declared range, so rare large losses
-  cannot hide in a sample that happened not to show them. The bootstrap and
-  t bounds of the first draft are no longer used.
+- **`scale: binary` rows without clusters.** Exact, distribution-free paired
+  bound from the discordant counts:
+  `CP_lower(gains, n, a/2) - CP_upper(losses, n, a/2)`.
+- **`range` rows, and any clustered row.** Empirical Bernstein bound
+  (Maurer & Pontil 2009) on the item-weighted change, via the ratio
+  `Z_j = D_j - theta * s_j` over clusters, with width `2 * range *
+  max_cluster_size`. It is valid at any n for any distribution inside the
+  declared range and cluster-size bound, assuming clusters are independent
+  draws. The bootstrap and t bounds of the first draft are no longer used.
 - **All quality rows:**
   - Fewer than 30 clusters → INSUFFICIENT_EVIDENCE.
+  - Items with a `cluster` key need a reviewed `max_cluster_size`; a larger
+    cluster is INVALID_MEASUREMENT. The observed largest cluster is not a
+    bound: a rare all-loss cluster absent from the sample passed 34-99% of
+    the time when it was used.
   - The row must declare `scale: binary` or `range: [lo, hi]`. Nothing is
     inferred from the values (a 0/100 score or one partial-credit item used
     to switch a 0/1 row to a weaker method). Undeclared →
@@ -211,6 +221,8 @@ head (eb48e86).
 | Path | Design | Before (eb48e86) | Now |
 |---|---|---|---|
 | Aggregate | 3 identical baseline runs (band 0), N = 50-1000 items | 48.5%-53.4% | 0% (INSUFFICIENT_EVIDENCE unless `deterministic: true`) |
+| Aggregate | fixed items, near-deterministic runs (small nonzero band), no item evidence | 11.9%-34.6% (a1480f9) | 0% (same rule; CI asserts ≤ α + 2 SE) |
+| Paired 0/1, clusters | rare unseen all-loss cluster of 50, k = 400 | 63%-66% (a1480f9) | 0% with declared `max_cluster_size` (CI) |
 | Paired continuous | rare 0.8 losses (mixture) | 9.4%-15.6% (n = 30-150) | 0% (n = 600-4,000, 200 reps each) |
 | Paired continuous | left-skew lognormal losses | 9.6%-23.9% (n = 30-150) | 0% (n = 600-4,000, 200 reps each) |
 | Paired 0/1, clusters | size predicts loss (90% singletons, 10% of 50) | 42%-56% (k = 100-150) | 0% (k = 150 and 400, 200 reps each) |
@@ -221,8 +233,11 @@ head (eb48e86).
 CI asserts the round-3 designs at ≤ α + 2 SE (`tests/test_round3_review_fixes.py`).
 
 **Power of the empirical Bernstein path** (margin 0.05, range width 1,
-unchanged candidate): it needs at least ~345 clusters even with zero
-variance. With item noise sd 0.05 it PROMOTEd 50% at 400 items and 100% at
+unchanged candidate): it needs at least 346 clusters even with zero
+variance, and about 346 × max_cluster_size / mean cluster size when sizes
+vary, so declare the tightest true size bound. Equal clusters of 5 with 1%
+discordance each way: 0% at 400 clusters, 100% at 800 (the old cluster-count
+exact bound managed 2.8% at 1,500). With item noise sd 0.05 it PROMOTEd 50% at 400 items and 100% at
 800; with sd 0.15, 5% at 400 and 100% at 800. A wider declared range needs
 proportionally more items; declare the tightest range the metric can take.
 
@@ -231,17 +246,20 @@ Known limits:
 - **Pass-rate rows judged only on run noise.** These assume the candidate
   has the baseline's variance; they run anticonservative (up to 9.0% near
   p = 0.95). Use `item_uncertainty: binomial` or `--items` for pass rates.
-- **Zero band versus a small band.** A zero band without item evidence is
-  INSUFFICIENT_EVIDENCE, but a small nonzero band still judges on run noise
-  only. So "more noise never helps" holds for band > 0 and for
-  `deterministic: true` rows, not across the jump from 0.
+- **Agresti-Caffo item variance is unpaired.** With negatively paired
+  failures (disjoint failure sets) it ran 7.8-8.5% in adversarial
+  simulation. Use `--items` for a paired check.
 - **The exact paired 0/1 bound is conservative.** With many discordant pairs
   (independent arms at p = 0.85) it needs about 1,500 items to certify a
   0.05 margin. Real paired evals are usually more correlated and need fewer.
-- **Empirical Bernstein path.** Conservative (0% false PASS in every design
-  above) and costly in items. Its width uses the observed largest cluster as
-  the size bound. Betting confidence sequences (Waudby-Smith & Ramdas) are
-  tighter and are the next step if power matters.
+- **Empirical Bernstein path.** Conservative and costly in items, more so
+  with unequal clusters. It is only as valid as the declared range and
+  `max_cluster_size`, and it assumes clusters are independent. Betting
+  confidence sequences (Waudby-Smith & Ramdas) are tighter and are the next
+  step if power matters. Cluster labels come from the producer: dropping
+  them removes the clustering correction (a "consistency, not honesty" limit).
+- **Repeated gating.** Each run is a 5% test; re-running the gate until it
+  passes inflates the false-PASS rate. Receipts make retries visible.
 - **Zero-new-critical-failure rule.** It assumes deterministic replay, or a
   per-item majority over repeats. With independent single stochastic runs,
   spurious flips will BLOCK.

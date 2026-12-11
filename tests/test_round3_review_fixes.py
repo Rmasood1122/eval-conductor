@@ -141,6 +141,9 @@ def test_lint_scale_range_deterministic_and_reserved_names():
     assert lint_registry([{**row, "scale": "binary", "range": [0, 1]}])
     assert lint_registry([{**row, "deterministic": "yes"}])
     assert lint_registry([{**row, "name": "acc__n"}])
+    assert lint_registry([{**row, "max_cluster_size": 10}]) == []
+    assert lint_registry([{**row, "max_cluster_size": 0}])
+    assert lint_registry([{**row, "max_cluster_size": True}])
 
 
 @pytest.mark.parametrize("old,new,field", [
@@ -148,6 +151,7 @@ def test_lint_scale_range_deterministic_and_reserved_names():
     ({"range": [0, 10]}, {"range": [0, 1]}, "range"),
     ({"scale": "binary"}, {"range": [0, 1]}, "scale"),
     ({}, {"band_method": "mad"}, "band_method"),
+    ({"max_cluster_size": 20}, {"max_cluster_size": 5}, "max_cluster_size"),
 ])
 def test_diff_lint_flags_round3_weakenings(old, new, field):
     base = {"name": "m", "direction": "higher_better", "threshold": 0.5,
@@ -291,7 +295,8 @@ def test_size_linked_cluster_losses_stay_below_alpha():
                 base.append(1)
                 cand.append(0 if lost else 1)
                 cl.append(f"c{c}")
-        v = judge_paired({**ACC, "ni_margin": margin}, items(base, cand, clusters=cl), {})
+        v = judge_paired({**ACC, "ni_margin": margin, "max_cluster_size": 50},
+                         items(base, cand, clusters=cl), {})
         passes += v.status == "PASS"
     assert passes / reps <= ALPHA_CAP(reps), passes / reps
 
@@ -304,5 +309,60 @@ def test_unchanged_candidate_with_enough_items_passes():
         for _ in range(rng.choice([1, 2, 3])):
             base.append(1 if rng.random() < 0.9 else 0)
             cl.append(f"c{c}")
-    v = judge_paired(ACC, items(base, base, clusters=cl), {})
+    v = judge_paired({**ACC, "max_cluster_size": 3}, items(base, base, clusters=cl), {})
     assert v.status == "PASS" and "empirical Bernstein" in v.reason, v.reason
+
+
+# ------------------------------------------------------ round 4 (a1480f9) --
+@pytest.mark.parametrize("tool", ["promote.py", "explain.py"])
+@pytest.mark.parametrize("bad", ["null", "[]", "0"])
+def test_non_object_baseline_exits_2(tmp_path, tool, bad):
+    # `null` used to read as "no baseline": regression detection off, PROMOTE.
+    row = {**REG_JUDGE, "method": "programmatic", "ni_margin": 0.05}
+    r = _run(tmp_path, tool, registry=[row], baseline=bad,
+             cand={"scores": {"acc": 0.51}})
+    assert r.returncode == 2 and "PROMOTE" not in r.stdout, (r.stdout, r.stderr)
+
+
+@pytest.mark.parametrize("tool", ["promote.py", "explain.py"])
+def test_more_bad_input_exits_2_without_traceback(tmp_path, tool):
+    import yaml
+    row = {**REG_JUDGE, "method": "programmatic"}
+    cases = []
+    (tmp_path / "regdir").mkdir()
+    cases.append(["--registry", "regdir"])
+    (tmp_path / "bad.yaml").write_text("- name: [unclosed\n")
+    cases.append(["--registry", "bad.yaml"])
+    (tmp_path / "huge.yaml").write_text(yaml.safe_dump([{**row, "threshold": 10 ** 400}]))
+    cases.append(["--registry", "huge.yaml"])
+    (tmp_path / "canddir").mkdir()
+    cases.append(["--candidate", "canddir"])
+    (tmp_path / "basedir").mkdir()
+    cases.append(["--baseline", "basedir"])
+    for extra in cases:
+        r = _run(tmp_path, tool, *extra, registry=[row],
+                 baseline={"n_runs": 5, "metrics": {"acc": {"n": 5, "mean": 0.9,
+                                                             "band_2sigma": 0.02}}})
+        assert r.returncode == 2 and "Traceback" not in r.stderr, (extra, r.stderr[-300:])
+
+
+def test_rare_unseen_large_cluster_cannot_pass_with_a_declared_bound():
+    # Round-3 statistical review MAJOR 2: one all-loss cluster of 50 with
+    # p = 0.00105 per cluster, item-weighted change = -margin; 63-66% false PASS
+    # at k = 400 when W used the observed largest cluster.
+    margin, reps = 0.05, 200
+    p_big = 0.00105
+    rng = random.Random(21)
+    passes = 0
+    for _ in range(reps):
+        base, cand, cl = [], [], []
+        for c in range(400):
+            big = rng.random() < p_big
+            for _k in range(50 if big else 1):
+                base.append(1)
+                cand.append(0 if big else 1)
+                cl.append(f"c{c}")
+        v = judge_paired({**ACC, "ni_margin": margin, "max_cluster_size": 50},
+                         items(base, cand, clusters=cl), {})
+        passes += v.status == "PASS"
+    assert passes / reps <= ALPHA_CAP(reps), passes / reps

@@ -13,7 +13,7 @@
 # Rule: never edit a threshold to turn a red gate green.
 #
 # 2.0.0: the llm_judge rows below gate only once their judge is calibrated
-# against YOUR human labels (>= 50 items, Cohen's kappa lower bound >= 0.60):
+# against YOUR human labels (>= 100 items, Cohen's kappa lower bound >= 0.60):
 # pass --judge-calibration evals/judge_calibration.json to /eval-gate. Until
 # then they read INSUFFICIENT_EVIDENCE. Demoting a row to monitor_only is a
 # reviewed registry change (diff-lint flags it).

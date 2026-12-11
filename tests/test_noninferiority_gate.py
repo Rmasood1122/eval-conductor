@@ -261,7 +261,10 @@ def test_lower_better_boundary_and_regression():
     assert v.status == "BLOCK" and v.code == "REGRESSION"
     v = judge_metric(LAT, 1.05, entry(1.0, 0.3), n_runs=5)
     assert v.code == "INSUFFICIENT_EVIDENCE"
-    assert judge_metric(LAT, 0.9, entry(1.0, 0.05), n_runs=5).status == "PASS"
+    assert judge_metric({**LAT, "deterministic": True}, 0.9, entry(1.0, 0.05),
+                        n_runs=5).status == "PASS"
+    # without the reviewed flag, run noise alone cannot certify it (round 4)
+    assert judge_metric(LAT, 0.9, entry(1.0, 0.05), n_runs=5).code == "INSUFFICIENT_EVIDENCE"
 
 
 def test_lower_bound_uses_one_sided_95_and_both_noise_terms():
@@ -462,3 +465,34 @@ def test_diff_lint_tracks_the_effective_margin():
     # an unjustified weakening is a lint error
     assert lint_diff([_row(ni_margin=0.05)], [_row(ni_margin=0.10)], {})
     assert lint_diff([_row(ni_margin=0.05)], [_row(ni_margin=0.03)], {}) == []
+
+
+def test_near_zero_band_cannot_bypass_the_item_rule():
+    # Round-3 engineering review MAJOR-1: runs 0.1+0.2, 0.3, 0.3, 0.1+0.2 give a
+    # band of 6.4e-17, which slipped past an exact "band == 0" check and
+    # PROMOTEd 0.2501 against 0.30 with margin 0.05.
+    row = {**ROW, "threshold": 0.0, "ni_margin": 0.05}
+    v = judge_metric(row, 0.2501, entry(0.30, 6.4e-17), n_runs=4)
+    assert v.status == "BLOCK" and v.code == "INSUFFICIENT_EVIDENCE"
+
+
+def test_near_deterministic_runs_on_a_fixed_item_set_need_item_evidence():
+    # Round-3 statistical review BLOCKER 1: per-item flip rates 0.2-5% per run
+    # gave a small nonzero band and 22-35% false PASS at the margin.
+    rng = random.Random(8)
+    n_items, reps, passes = 200, 300, 0
+    for _ in range(reps):
+        p_item = [0.9] * n_items
+        base_items = [rng.random() < p for p in p_item]
+        runs = []
+        for _ in range(5):
+            runs.append(sum((not x) if rng.random() < 0.01 else x
+                            for x in base_items) / n_items)
+        mean = sum(runs) / 5
+        sd = (sum((r - mean) ** 2 for r in runs) / 4) ** 0.5
+        cand_items = [rng.random() < 0.85 for _ in range(n_items)]
+        cand = sum(cand_items) / n_items
+        v = judge_metric({**ROW, "threshold": 0.0, "ni_margin": 0.05}, cand,
+                         entry(mean, 2 * sd), n_runs=5)
+        passes += v.status == "PASS"
+    assert passes / reps <= 0.05 + 2 * math.sqrt(0.05 * 0.95 / reps), passes / reps

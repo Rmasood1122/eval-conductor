@@ -41,14 +41,21 @@ PILLARS = {"quality", "safety", "ops"}
 REQUIRED_KEYS = {"name", "level", "pillar", "method", "detects",
                  "direction", "threshold", "noise_band", "blocking", "online"}
 OPTIONAL_KEYS = {"judge_prompt", "band_method", "ni_margin", "item_uncertainty",
-                 "critical", "judge_kappa_min", "scale", "range", "deterministic"}
+                 "critical", "judge_kappa_min", "scale", "range", "deterministic",
+                 "max_cluster_size"}
 ALLOWED_KEYS = REQUIRED_KEYS | OPTIONAL_KEYS
 BAND_METHODS = {"sigma", "mad"}
 ITEM_UNCERTAINTY = {"binomial"}
 
 
 def _is_number(v: object) -> bool:
-    return isinstance(v, numbers.Real) and not isinstance(v, bool)
+    if not isinstance(v, numbers.Real) or isinstance(v, bool):
+        return False
+    try:
+        float(v)  # a 400-digit int would make math.isfinite raise
+    except (OverflowError, ValueError):
+        return False
+    return True
 
 
 def lint_registry(rows: object) -> list[str]:
@@ -149,6 +156,11 @@ def lint_registry(rows: object) -> list[str]:
                               f"with lo < hi, got {r!r}")
             elif row.get("scale") == "binary":
                 errors.append(f"{where}: set scale: binary or range, not both")
+        mcs = row.get("max_cluster_size")
+        if "max_cluster_size" in row and (isinstance(mcs, bool) or not isinstance(mcs, int)
+                                          or mcs < 1):
+            errors.append(f"{where}: max_cluster_size must be a whole number >= 1, "
+                          f"got {mcs!r}")
         if "deterministic" in row and not isinstance(row["deterministic"], bool):
             errors.append(f"{where}: deterministic must be a bool")
         if "band_method" in row and row["band_method"] not in BAND_METHODS:

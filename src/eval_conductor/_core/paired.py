@@ -59,7 +59,7 @@ Per registry row whose metric appears in the items:
                  The zero-new-failures rule assumes deterministic replay (or
                  a per-item majority over repeats): with independent single
                  stochastic runs, spurious flips will BLOCK.
-  llm_judge rows Validity first (also enforced by the aggregate gate): >= 50
+  llm_judge rows Validity first (also enforced by the aggregate gate): >= 100
                  human-labelled items in judge_calibration[<metric>], Cohen's
                  kappa one-sided 95% bootstrap lower bound >= judge_kappa_min
                  (default 0.60). Too few items or a single class ->
@@ -89,7 +89,7 @@ from compare import (NI_ALPHA, REL_TOL, Verdict, decision_code,  # noqa: E402
 MIN_CLUSTERS = 30
 N_BOOT = 10_000
 SEED = 20261211
-JUDGE_MIN_ITEMS = 50
+JUDGE_MIN_ITEMS = 100  # 50 ran 6.1-6.4% at true kappa 0.60 (round-3 review)
 JUDGE_KAPPA_MIN_DEFAULT = 0.60
 
 
@@ -147,6 +147,7 @@ def cluster_t_lower(clusters: list[tuple[float, int]]) -> float:
 
 
 def eb_ratio_lower(clusters: list[tuple[float, int]], value_range: float, *,
+                   size_bound: float | None = None,
                    alpha: float = NI_ALPHA) -> float:
     """One-sided (1-alpha) lower bound on the ITEM-weighted mean change
     sum(d)/count(d), valid at any number of clusters for bounded item changes
@@ -154,7 +155,11 @@ def eb_ratio_lower(clusters: list[tuple[float, int]], value_range: float, *,
 
     For a hypothesised change theta, Z_j = D_j - theta*s_j (cluster sum D_j,
     size s_j) has mean <= 0 exactly when the item-weighted change <= theta,
-    and lies in an interval of width W = 2*value_range*max(s). The empirical
+    and lies in an interval of width W = 2*value_range*S, where S bounds
+    every cluster size in the POPULATION. `size_bound` must come from the
+    reviewed registry (max_cluster_size): the observed maximum is not a bound
+    (round-3 review: a rare large all-loss cluster absent from the sample
+    passed 34-99% of the time). The empirical
     Bernstein bound (Maurer & Pontil 2009, Thm 4) gives, with prob >= 1-alpha,
       E[Z] >= mean(Z) - sqrt(2 Var(Z) ln(2/alpha) / k) - 7 W ln(2/alpha) / (3(k-1)).
     The result is the largest theta in [-value_range, value_range] whose
@@ -168,7 +173,7 @@ def eb_ratio_lower(clusters: list[tuple[float, int]], value_range: float, *,
         raise ValueError("value_range must be a positive finite number")
     sums = [float(d) for d, _ in clusters]
     sizes = [float(c) for _, c in clusters]
-    w = 2.0 * value_range * max(sizes)
+    w = 2.0 * value_range * (size_bound if size_bound is not None else max(sizes))
     log_term = math.log(2.0 / alpha)
     slack = 7.0 * w * log_term / (3.0 * (k - 1))
 
@@ -193,14 +198,15 @@ def eb_ratio_lower(clusters: list[tuple[float, int]], value_range: float, *,
 
 
 def eb_ratio_passes(clusters: list[tuple[float, int]], value_range: float,
-                    margin: float, *, alpha: float = NI_ALPHA) -> bool:
+                    margin: float, *, size_bound: float | None = None,
+                    alpha: float = NI_ALPHA) -> bool:
     """The decision itself: is the empirical Bernstein bound on E[Z] at
     theta = -margin >= 0? (Used directly so a non-monotone bound in theta can
     never flip the verdict; eb_ratio_lower is for reporting.)"""
     k = len(clusters)
     sums = [float(d) for d, _ in clusters]
     sizes = [float(c) for _, c in clusters]
-    w = 2.0 * value_range * max(sizes)
+    w = 2.0 * value_range * (size_bound if size_bound is not None else max(sizes))
     log_term = math.log(2.0 / alpha)
     z = [d + margin * c for d, c in zip(sums, sizes)]
     m = sum(z) / k
@@ -544,34 +550,38 @@ def judge_paired(spec: dict, items: list[dict], cal: dict, *,
                  f"clusters (< {MIN_CLUSTERS}) — add items", "INSUFFICIENT_EVIDENCE",
                  cand_mean, base_mean, margin)
 
-    sizes = {c for _, c in clusters}
-    if scale == "binary" and len(sizes) == 1:
-        # Equal cluster sizes: the cluster-averaged change IS the item mean,
-        # so the exact bound over clusters is valid for the item margin.
-        if k == n:
-            g = sum(1 for d in gains if d > 0)
-            lo = sum(1 for d in gains if d < 0)
-            lb = exact_paired_binary_lower(g, lo, n)
-            methods = [f"exact paired binary ({g} gained, {lo} lost)"]
-        else:
-            # A cluster with ANY loss counts as lost, only an all-gained one as
-            # gained: both dominate the cluster's true share pointwise.
-            cg = sum(1 for v in by_cluster.values() if all(d > 0 for d in v))
-            cl_ = sum(1 for v in by_cluster.values() if any(d < 0 for d in v))
-            lb = exact_paired_binary_lower(cg, cl_, k)
-            methods = [f"exact clustered binary ({cg} clusters all gained, "
-                       f"{cl_} with a loss)"]
+    clustered = any("cluster" in it for it, _, _ in pairs)
+    span = 1.0 if scale == "binary" else value_hi - value_lo
+    if not clustered and scale == "binary":
+        g = sum(1 for d in gains if d > 0)
+        lo = sum(1 for d in gains if d < 0)
+        lb = exact_paired_binary_lower(g, lo, n)
         passes = lb >= -margin - tol
+        methods = [f"exact paired binary ({g} gained, {lo} lost)"]
     else:
-        # Continuous scores, or 0/1 with unequal cluster sizes (where the
-        # cluster-count bound measures the wrong, cluster-averaged, change:
-        # round-2 review M1): empirical Bernstein bound on the item-weighted
-        # change, valid for any distribution within the declared range.
-        span = 1.0 if scale == "binary" else value_hi - value_lo
-        lb = eb_ratio_lower(clusters, span)
-        passes = eb_ratio_passes(clusters, span, margin + tol)
+        size_bound = 1
+        if clustered:
+            # Round 4: the size bound must be declared, never read off the
+            # sample, and every cluster is checked against it.
+            msz = spec.get("max_cluster_size")
+            if isinstance(msz, bool) or not isinstance(msz, int) or msz < 1:
+                return V(tier_status(blocking), f"INSUFFICIENT_EVIDENCE: clustered "
+                         f"items need max_cluster_size (a whole number >= 1) on "
+                         f"{name} in the reviewed registry", "INSUFFICIENT_EVIDENCE",
+                         cand_mean, base_mean, margin)
+            big = max(c for _, c in clusters)
+            if big > msz:
+                return V("BLOCK", f"a cluster has {big} items > max_cluster_size "
+                         f"{msz} — fail closed", "INVALID_MEASUREMENT",
+                         cand_mean, base_mean, margin)
+            size_bound = msz
+        # Empirical Bernstein bound on the item-weighted change, valid for any
+        # distribution inside the declared range and cluster-size bound.
+        lb = eb_ratio_lower(clusters, span, size_bound=size_bound)
+        passes = eb_ratio_passes(clusters, span, margin + tol, size_bound=size_bound)
         lb = max(lb, -margin) if passes else min(lb, -margin - 2 * tol)
-        methods = [f"empirical Bernstein, item-weighted, range {span:g}"]
+        methods = [f"empirical Bernstein, item-weighted, range {span:g}, "
+                   f"cluster size <= {size_bound}"]
     meta = f"{n} items, {k} clusters, " + " and ".join(methods)
     if not passes:
         return V(tier_status(blocking), f"INSUFFICIENT_EVIDENCE: paired change "

@@ -16,7 +16,11 @@ Interpret the result for the user honestly:
 - **Exit 0 (PROMOTE)** — report it plainly. If the output shows WARNs, list
   them: soft-metric warnings require a human decision, not a shrug.
 - **Exit 1 (BLOCK)** — show WHICH metric blocked and why (threshold breach vs
-  regression-beyond-band vs non-finite score vs stale baseline). Then help
+  regression beyond the margin vs INSUFFICIENT_EVIDENCE vs non-finite score vs
+  stale baseline). INSUFFICIENT_EVIDENCE means "not shown safe": the fix is
+  more evidence (per-item results with `--items`, item counts with
+  `item_uncertainty: binomial`, more runs), never a wider band. LLM-judged
+  rows need `--judge-calibration` (a reviewed human-label file). Then help
   diagnose the underlying change. NEVER "fix" a block by raising the
   threshold, widening the noise band, downgrading `hard` to `soft`, or
   deleting the metric — if the user asks for that, tell them that decision

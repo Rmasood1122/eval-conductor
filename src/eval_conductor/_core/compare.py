@@ -89,7 +89,8 @@ def t95(df: int) -> float:
     if df < 1:
         raise ValueError("df must be >= 1")
     if df <= 30:
-        return _T95[df - 1]
+        # Fractional df (Welch-Satterthwaite) rounds DOWN: a larger quantile.
+        return _T95[int(math.floor(df)) - 1]
     z = NI_Z
     return (z + (z ** 3 + z) / (4 * df)
             + (5 * z ** 5 + 16 * z ** 3 + 3 * z) / (96 * df ** 2))
@@ -278,8 +279,15 @@ def judge_metric(spec: dict, candidate: float, base: dict | None, *,
                  "INSUFFICIENT_EVIDENCE", base_mean, margin)
     sigma = band / 2.0
     var_run = sigma ** 2 * (1.0 + centre_factor / runs) if runs else 0.0
-    q = t95(runs - 1) if runs and runs >= 2 else NI_Z
-    se = math.sqrt(var_run + var_item)
+    var = var_run + var_item
+    if runs and runs >= 2 and var > 0.0:
+        # Welch-Satterthwaite: only the run component is estimated from
+        # n_runs-1 df; the item component is a plug-in (review round 3, m6).
+        df = var ** 2 / (var_run ** 2 / (runs - 1)) if var_run > 0.0 else math.inf
+        q = t95(df) if math.isfinite(df) else NI_Z
+    else:
+        q = NI_Z
+    se = math.sqrt(var)
     gain = (candidate - base_mean) if higher else (base_mean - candidate)
     lb = gain - q * se
     tol = REL_TOL * max(1.0, abs(candidate), abs(base_mean))
@@ -288,31 +296,31 @@ def judge_metric(spec: dict, candidate: float, base: dict | None, *,
                  f"regression beyond margin: {candidate:.4f} vs baseline "
                  f"{base_mean:.4f}, change {gain:+.4f} < -{margin:.4f}",
                  "REGRESSION", base_mean, margin, lb)
-    det_note = ""
-    if band == 0.0 and var_item == 0.0:
-        # EVAL-NC-001 round 3 (statistics B1): identical runs measure no run
-        # noise, but the items are still a sample. Judging the point estimate
-        # passed ~50% of true regressions at the margin. Item-level evidence
-        # must decide, unless a reviewed registry row asserts determinism.
-        if paired_items:
-            return V("PASS", "run noise 0 — the paired item check decides",
-                     "DEFERRED_TO_ITEMS", base_mean, margin)
-        if spec.get("deterministic") is not True:
-            return V(tier_status(blocking),
-                     "INSUFFICIENT_EVIDENCE: baseline runs show no noise (band 0), "
-                     "so only item sampling is left and it is not measured — "
-                     "pass --items, set item_uncertainty: binomial with "
-                     f"{name}__n, or (reviewed) deterministic: true",
-                     "INSUFFICIENT_EVIDENCE", base_mean, margin)
-        det_note = " (deterministic: true — item sampling not counted)"
     if lb < -margin - tol:
         return V(tier_status(blocking),
                  f"INSUFFICIENT_EVIDENCE: change {gain:+.4f}, one-sided 95% lower "
-                 f"bound {lb:+.4f} < -{margin:.4f} (se {se:.4f}, t {q:.3f}); cannot "
+                 f"bound {lb:+.4f} < -{margin:.4f} (se {se:.4f}, q {q:.3f}); cannot "
                  f"rule out a drop larger than the margin", "INSUFFICIENT_EVIDENCE",
                  base_mean, margin, lb)
-    return V("PASS", f"non-inferior: lower bound {lb:+.4f} >= -{margin:.4f}"
-             f"{det_note}", "OK", base_mean, margin, lb)
+    if var_item == 0.0 and spec.get("deterministic") is not True:
+        # EVAL-NC-001 rounds 3-4 (statistics B1): run-to-run noise never
+        # measures which items happened to be sampled. With identical or
+        # near-identical runs, judging on run noise alone passed 22-53% of
+        # true regressions at the margin. Item-level evidence must decide,
+        # unless a reviewed registry row asserts the items ARE the population.
+        if paired_items:
+            return V("PASS", f"run-noise bound {lb:+.4f} >= -{margin:.4f}; item "
+                     "sampling is judged by the paired item check",
+                     "DEFERRED_TO_ITEMS", base_mean, margin, lb)
+        return V(tier_status(blocking),
+                 "INSUFFICIENT_EVIDENCE: run noise is within the margin but item "
+                 "sampling is not measured — pass --items, set item_uncertainty: "
+                 f"binomial with {name}__n, or (reviewed) deterministic: true",
+                 "INSUFFICIENT_EVIDENCE", base_mean, margin, lb)
+    note = (" (deterministic: true — item sampling not counted)"
+            if var_item == 0.0 else "")
+    return V("PASS", f"non-inferior: lower bound {lb:+.4f} >= -{margin:.4f}{note}",
+             "OK", base_mean, margin, lb)
 
 
 def decision_code(verdicts) -> str:

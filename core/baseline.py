@@ -91,12 +91,11 @@ def band_warnings(baseline: dict) -> list[str]:
             if n >= 2 and float(m.get("band_2sigma", 0.0)) == 0.0]
     if zero:
         warns.append(
-            f"zero-width band(s) for {zero}: every run scored identically, so "
-            f"the gate will treat these as noise-free and judge the candidate "
-            f"on its point estimate against the margin. If the metric is "
-            f"really stochastic (common for pass rates near 1.0 with few runs) "
-            f"that overstates the evidence: add runs, or use "
-            f"item_uncertainty: binomial / --items.")
+            f"zero-width band(s) for {zero}: every run scored identically. "
+            f"Run noise never measures which items were sampled, so these rows "
+            f"(like every gating row) need item evidence to PROMOTE: "
+            f"item_uncertainty: binomial with <metric>__n, or --items; or a "
+            f"reviewed deterministic: true when the items ARE the population.")
     return warns
 
 

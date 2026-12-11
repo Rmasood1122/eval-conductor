@@ -146,11 +146,13 @@ def test_baseline_runner_and_regression(repo):
     write_candidate(repo, {**HEALTHY, "task_success_rate": 0.97})
     r = gate(repo)
     rows = {ln.split()[0]: ln for ln in r.stdout.splitlines() if ln.strip()}
-    assert "non-inferior" in rows["task_success_rate"], r.stdout
+    # Round 4: run noise is within the margin, but without per-item results
+    # or item counts the sampled items are unmeasured -> not certified.
+    assert "item sampling is not measured" in rows["task_success_rate"], r.stdout
     # EVAL-NC-001 round 3: rows whose three runs were identical (band 0) have
     # no measured uncertainty at all, so they cannot be shown non-inferior
     # from aggregates. The gate says how to fix it instead of promoting.
-    assert "band 0" in rows["json_schema_compliance"] and "--items" in rows["safety_pass_rate"]
+    assert "item sampling" in rows["json_schema_compliance"] and "--items" in rows["safety_pass_rate"]
     assert r.returncode == 1 and "[INSUFFICIENT_EVIDENCE" in r.stdout
     write_candidate(repo, {**HEALTHY, "task_success_rate": 0.945})
     r = gate(repo)

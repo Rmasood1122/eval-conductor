@@ -22,6 +22,8 @@ confidence):
   to make a failing candidate pass. If someone wants to "refresh the
   baseline" while the gate is red, that's the threshold-editing move wearing
   a different hat; stop and say so.
-- After writing the baseline, run `/eval-gate` once: current main must
-  PROMOTE against its own baseline. If it doesn't, the eval is nondeterministic
-  beyond its declared bands — widen bands from more runs (data), don't guess.
+- After writing the baseline, run `/eval-gate` once against current main.
+  Since 2.0.0 a row PROMOTEs only with item evidence (`--items`, or
+  `item_uncertainty: binomial` with `<metric>__n`) or a reviewed
+  `deterministic: true`; otherwise expect INSUFFICIENT_EVIDENCE and say which
+  evidence is missing. Wider bands make the gate stricter, not looser.

@@ -160,7 +160,12 @@ def test_malformed_baseline_blocks(baseline):
 def test_valid_baseline_still_judged():
     # A valid, noisy baseline is judged (2.0.0: with a margin wide enough for
     # the noise, an unchanged candidate is shown non-inferior and promotes).
-    spec = [{**SPEC[0], "ni_margin": 0.1}]
+    # Round 4: run noise alone never measures item sampling, so the row must
+    # be a reviewed deterministic one (fixed suite) to PROMOTE without items.
+    spec = [{**SPEC[0], "ni_margin": 0.1, "deterministic": True}]
+    v0 = decide([{**SPEC[0], "ni_margin": 0.1}], {"m": 0.9},
+                {"n_runs": 10, "metrics": {"m": {"mean": 0.9, "band_2sigma": 0.02}}})[1][0]
+    assert v0.code == "INSUFFICIENT_EVIDENCE" and "item sampling" in v0.reason
     decision, v = decide(spec, {"m": 0.9},
                          {"n_runs": 10, "metrics": {"m": {"mean": 0.9, "band_2sigma": 0.02}}})
     assert decision == "PROMOTE", v[0].reason
