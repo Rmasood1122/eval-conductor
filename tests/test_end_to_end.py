@@ -139,9 +139,15 @@ def test_baseline_runner_and_regression(repo):
     base = json.loads((repo / "evals/baseline.json").read_text())
     assert base["n_runs"] == 3
     assert base["metrics"]["task_success_rate"]["band_2sigma"] > 0
-    # in-band candidate promotes; far regression (still above threshold) blocks
-    write_candidate(repo, {**HEALTHY, "task_success_rate": 0.945})
+    # A candidate that is clearly not worse promotes. 0.945 (half a point below
+    # a 3-run baseline with sigma 0.01) cannot be shown inside the 0.02 margin
+    # from one candidate run: 2.0.0 BLOCKs it as INSUFFICIENT_EVIDENCE, where
+    # 1.x PROMOTEd it (EVAL-NC-001). Far regression (above threshold) blocks.
+    write_candidate(repo, {**HEALTHY, "task_success_rate": 0.96})
     assert gate(repo).returncode == 0
+    write_candidate(repo, {**HEALTHY, "task_success_rate": 0.945})
+    r = gate(repo)
+    assert r.returncode == 1 and "INSUFFICIENT_EVIDENCE" in r.stdout
     write_candidate(repo, {**HEALTHY, "task_success_rate": 0.86})
     assert gate(repo).returncode == 1
 

@@ -40,9 +40,11 @@ PILLARS = {"quality", "safety", "ops"}
 
 REQUIRED_KEYS = {"name", "level", "pillar", "method", "detects",
                  "direction", "threshold", "noise_band", "blocking", "online"}
-OPTIONAL_KEYS = {"judge_prompt", "band_method"}
+OPTIONAL_KEYS = {"judge_prompt", "band_method", "ni_margin", "item_uncertainty",
+                 "critical", "judge_kappa_min"}
 ALLOWED_KEYS = REQUIRED_KEYS | OPTIONAL_KEYS
 BAND_METHODS = {"sigma", "mad"}
+ITEM_UNCERTAINTY = {"binomial"}
 
 
 def _is_number(v: object) -> bool:
@@ -103,6 +105,32 @@ def lint_registry(rows: object) -> list[str]:
             errors.append(f"{where}: online must be a bool, got {row['online']!r}")
         if "judge_prompt" in row and row.get("method") != "llm_judge":
             errors.append(f"{where}: judge_prompt only allowed on llm_judge rows")
+        # 2.0.0 non-inferiority fields (EVAL-NC-001); see core/compare.py
+        nim = row.get("ni_margin")
+        if "ni_margin" in row and (not _is_number(nim) or not math.isfinite(nim)
+                                   or nim < 0):
+            errors.append(f"{where}: ni_margin must be a finite number >= 0, "
+                          f"got {nim!r}")
+        if "item_uncertainty" in row and row["item_uncertainty"] not in ITEM_UNCERTAINTY:
+            errors.append(f"{where}: item_uncertainty={row['item_uncertainty']!r} "
+                          f"not in {sorted(ITEM_UNCERTAINTY)}")
+        if "critical" in row:
+            if not isinstance(row["critical"], bool):
+                errors.append(f"{where}: critical must be a bool")
+            elif row["critical"]:
+                if row.get("direction") != "lower_better":
+                    errors.append(f"{where}: a critical row counts failures, so its "
+                                  f"direction must be lower_better")
+                if _is_number(thr) and not 0 < thr < 1:
+                    errors.append(f"{where}: a critical row's threshold is the max "
+                                  f"failure rate r_max and must be in (0, 1) — a "
+                                  f"zero rate can never be certified, got {thr!r}")
+        kmin = row.get("judge_kappa_min")
+        if "judge_kappa_min" in row:
+            if row.get("method") != "llm_judge":
+                errors.append(f"{where}: judge_kappa_min only allowed on llm_judge rows")
+            if not _is_number(kmin) or not math.isfinite(kmin) or not 0 < kmin <= 1:
+                errors.append(f"{where}: judge_kappa_min must be in (0, 1], got {kmin!r}")
         if "band_method" in row and row["band_method"] not in BAND_METHODS:
             errors.append(f"{where}: band_method={row['band_method']!r} not in "
                           f"{sorted(BAND_METHODS)}")

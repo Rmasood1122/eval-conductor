@@ -23,8 +23,10 @@ runs without it):
   - baseline carries a manifest and candidate's
     registry_hash/dataset_hash don't match ("stale
     baseline")                                           -> BLOCK before judging
-  - hard metric threshold breach or regression beyond
-    max(registry noise_band, baseline 2 sigma)           -> BLOCK
+  - hard metric threshold breach, regression beyond its
+    margin (ni_margin, else noise_band), or a drop that
+    cannot be ruled out larger than the margin
+    (INSUFFICIENT_EVIDENCE; see compare.py, 2.0.0)      -> BLOCK
   - soft metric breach/regression                        -> WARN (human review)
 """
 from __future__ import annotations
@@ -38,7 +40,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from compare import decide            # noqa: E402
+from compare import decide, decision_code  # noqa: E402
+from paired import decide_paired            # noqa: E402
 from registry_lint import lint_registry  # noqa: E402
 
 MANIFEST_KEYS = ("registry_hash", "dataset_hash")
@@ -135,6 +138,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--registry", default="evals/registry.yaml")
     ap.add_argument("--baseline", default="evals/baseline.json")
     ap.add_argument("--candidate", default="evals/candidate.json")
+    ap.add_argument("--items", default=None,
+                    help="per-item results (JSON, see paired.py): judge the "
+                         "release on paired items instead of aggregate scores")
     # Eval receipts: a tamper-evident, signed proof of this decision. Emission
     # is a fail-OPEN side effect — it never changes the exit code below.
     ap.add_argument("--receipt", dest="receipt", action="store_true", default=None,
@@ -198,29 +204,51 @@ def main(argv: list[str] | None = None) -> int:
         print(f"FAIL: {exc}", file=sys.stderr)
         return 2
 
-    if baseline is None:
-        print("WARNING: no baseline found — gating on thresholds only. "
-              "Run /eval-baseline before trusting regression detection.")
-    decision, verdicts = decide(registry, scores, baseline)
+    items_path = Path(args.items) if args.items else None
+    if items_path is not None:
+        try:
+            items_doc = json.loads(items_path.read_text())
+            decision, verdicts = decide_paired(registry, items_doc)
+        except FileNotFoundError:
+            print(f"FAIL: items file not found: {items_path}", file=sys.stderr)
+            return 2
+        except json.JSONDecodeError as exc:
+            print(f"FAIL: items file {items_path} is not valid JSON ({exc})",
+                  file=sys.stderr)
+            return 2
+        except ValueError as exc:
+            print(f"FAIL: {exc}", file=sys.stderr)
+            return 2
+        print(f"PAIRED: judged on per-item results in {items_path}")
+    else:
+        if baseline is None:
+            print("WARNING: no baseline found — gating on thresholds only. "
+                  "Run /eval-baseline before trusting regression detection.")
+        decision, verdicts = decide(registry, scores, baseline)
 
     w = max(len(v.metric) for v in verdicts)
-    print(f"\n{'metric'.ljust(w)}  {'block':6} {'cand':>8} {'base':>8} {'band':>7}  status  reason")
+    print(f"\n{'metric'.ljust(w)}  {'block':6} {'cand':>8} {'base':>8} {'noise':>7} "
+          f"{'margin':>7}  status  reason")
     for v in verdicts:
         base_s = f"{v.baseline_mean:.4f}" if v.baseline_mean is not None else "   -  "
+        marg_s = f"{v.margin:7.4f}" if v.margin is not None else "     - "
         print(f"{v.metric.ljust(w)}  {v.blocking:6} {v.candidate:8.4f} {base_s:>8} "
-              f"{v.band:7.4f}  {v.status:6}  {v.reason}")
+              f"{v.band:7.4f} {marg_s}  {v.status:6}  {v.reason}")
 
     warns = [v for v in verdicts if v.status == "WARN"]
+    code = decision_code(verdicts)
     print(f"\nDECISION: {decision}"
+          + (f"  [{code}: not shown non-inferior — gather more evidence]"
+             if code == "INSUFFICIENT_EVIDENCE" else "")
           + (f"  ({len(warns)} soft warning(s) -> human review)" if warns else ""))
 
     _maybe_emit_receipt(args, decision, verdicts, rp, cp,
-                        bp if bp.exists() else None, raw)
+                        bp if bp.exists() else None, raw, items_path)
     return 0 if decision == "PROMOTE" else 1
 
 
 def _maybe_emit_receipt(args, decision, verdicts, registry_path, candidate_path,
-                        baseline_path, raw) -> None:
+                        baseline_path, raw, items_path=None) -> None:
     """Emit a tamper-evident receipt for this decision. Entirely best-effort:
     any failure here is swallowed so the gate's PROMOTE/BLOCK verdict and exit
     code are never affected."""
@@ -239,7 +267,7 @@ def _maybe_emit_receipt(args, decision, verdicts, registry_path, candidate_path,
         eval_receipt.emit(decision, verdicts, registry_path=registry_path,
                           candidate_path=candidate_path, baseline_path=baseline_path,
                           manifest=manifest, receipts_dir=receipts_dir, key=key,
-                          prereg=prereg)
+                          prereg=prereg, items_path=items_path)
     except Exception as exc:  # noqa: BLE001 - never let receipting break the gate
         print(f"RECEIPT: skipped ({type(exc).__name__}: {exc})", file=sys.stderr)
 

@@ -146,6 +146,11 @@ def _verdict_dict(v) -> dict:
         "band": _num(g("band")),
         "status": g("status"),
         "reason": g("reason"),
+        # 2.0.0 (EVAL-NC-001): machine-readable verdict code and the
+        # non-inferiority terms. Absent on 1.x receipts; None when not judged.
+        "code": g("code"),
+        "margin": _num(g("margin")),
+        "lower_bound": _num(g("lower_bound")),
     }
 
 
@@ -170,7 +175,7 @@ def _commit_info() -> dict | None:
 
 def build_receipt(decision, verdicts, *, registry_path, candidate_path,
                   baseline_path=None, manifest=None, repo=None, prev=GENESIS,
-                  key=None, prereg=None) -> dict:
+                  key=None, prereg=None, items_path=None) -> dict:
     now = datetime.now(timezone.utc)
     body = {
         "schema_version": SCHEMA,
@@ -199,6 +204,11 @@ def build_receipt(decision, verdicts, *, registry_path, candidate_path,
     # byte-identical.
     if prereg is not None:
         body["prereg"] = prereg
+    # Paired item-level decision (2.0.0): hash the items file it was judged on.
+    # Omitted otherwise, keeping aggregate-gate receipts' inputs unchanged.
+    if items_path is not None:
+        body["inputs"]["items_path"] = str(items_path)
+        body["inputs"]["items_sha256"] = _sha256_file(items_path)
     body["receipt_hash"] = hashlib.sha256(canonical_bytes(body)).hexdigest()
     if key is not None:
         body["signature"] = _sign(key, body["receipt_hash"])
@@ -207,7 +217,7 @@ def build_receipt(decision, verdicts, *, registry_path, candidate_path,
 
 def emit(decision, verdicts, *, registry_path, candidate_path,
          baseline_path=None, manifest=None, receipts_dir, key,
-         prereg=None) -> Path | None:
+         prereg=None, items_path=None) -> Path | None:
     """Append a signed (or unsigned, if key is None) receipt for one decision.
 
     Best-effort: on ANY failure it warns to stderr and returns None, never
@@ -220,7 +230,7 @@ def emit(decision, verdicts, *, registry_path, candidate_path,
             decision, verdicts, registry_path=registry_path,
             candidate_path=candidate_path, baseline_path=baseline_path,
             manifest=manifest, repo=Path.cwd().name, prev=prev, key=key,
-            prereg=prereg)
+            prereg=prereg, items_path=items_path)
         out = receipts_dir / receipt["root_date"] / f"{receipt['receipt_id']}.json"
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(receipt, indent=2) + "\n")

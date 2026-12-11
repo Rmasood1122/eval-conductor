@@ -31,7 +31,15 @@ def test_soft_breach_warns():
 
 
 def test_within_band_passes():
-    assert judge_metric(HARD, 0.94, base(0.95)).status == "PASS"
+    # deterministic metric: a 1-point drop inside the 2-point margin passes
+    assert judge_metric(HARD, 0.94, base(0.95, band=0.0)).status == "PASS"
+
+
+def test_within_band_but_noisy_is_insufficient_evidence():
+    # EVAL-NC-001 (2.0.0): with measured noise the same drop cannot be shown to
+    # be inside the margin. 1.x PASSed this; it now BLOCKs as INSUFFICIENT_EVIDENCE.
+    v = judge_metric(HARD, 0.94, base(0.95))
+    assert v.status == "BLOCK" and v.code == "INSUFFICIENT_EVIDENCE"
 
 
 def test_regression_beyond_band_blocks():
@@ -40,12 +48,16 @@ def test_regression_beyond_band_blocks():
 
 def test_lower_better_all_branches():
     assert judge_metric(LOWER, 2.5, base(1.5, 0.1)).status == "BLOCK"   # breach above
-    assert judge_metric(LOWER, 1.55, base(1.5, 0.1)).status == "PASS"   # in band
+    assert judge_metric(LOWER, 1.55, base(1.5, 0.0)).status == "PASS"   # in margin
+    assert judge_metric(LOWER, 1.55, base(1.5, 0.1)).code == "INSUFFICIENT_EVIDENCE"
     assert judge_metric(LOWER, 1.9, base(1.5, 0.1)).status == "BLOCK"   # regression
 
 
-def test_measured_band_overrides_registry_band():
-    assert judge_metric(HARD, 0.91, base(0.95, band=0.05)).status == "PASS"
+def test_measured_band_never_widens_the_margin():
+    # 1.x: a measured band of 0.05 overrode the 0.02 registry band and this
+    # 4-point drop PASSed (EVAL-NC-001 F1). Noise is uncertainty, not tolerance.
+    v = judge_metric(HARD, 0.91, base(0.95, band=0.05))
+    assert v.status == "BLOCK" and v.code == "REGRESSION"
 
 
 def test_no_baseline_threshold_only():

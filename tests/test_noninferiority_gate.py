@@ -218,7 +218,7 @@ def test_no_margin_no_baseline_keeps_threshold_only_bootstrap():
 @pytest.mark.parametrize("base_mean,cand", [(0.90, 0.85), (0.95, 0.90), (0.30, 0.25),
                                             (0.70, 0.65)])
 def test_drop_exactly_at_margin_is_tolerated_deterministically(base_mean, cand):
-    v = judge_metric(NI, cand, entry(base_mean, 0.0), n_runs=5)
+    v = judge_metric({**NI, "threshold": 0.0}, cand, entry(base_mean, 0.0), n_runs=5)
     assert v.status == "PASS", v
 
 

@@ -1,5 +1,150 @@
 # Changelog
 
+## 2.0.0 — 2026-12-11
+
+### BREAKING: the gate now requires evidence of non-inferiority (EVAL-NC-001)
+
+**The defect (1.0.0 to 1.4.4).** A hard metric PASSed unless
+`delta < -band`, where `band = max(noise_band, measured 2-sigma band)`. So:
+
+- **F1.** A noisier baseline widened the band, and a noisier eval passed
+  *more* easily. Example: the same 6-point drop BLOCKed with a 0.02 band and
+  PROMOTEd with a 0.10 band.
+- **F3.** Item-sampling uncertainty (how many items were scored) was ignored.
+  A 50-item set going from 0.90 to 0.86 PROMOTEd, although its paired 95%
+  lower bound was -0.10.
+- **F4.** There was no INSUFFICIENT_EVIDENCE outcome. "Not shown to have
+  regressed" was read as "safe".
+- **F2 (claimed, not reproduced).** The report said a drop exactly equal to
+  the band passed. In floating point 0.85 - 0.90 < -0.05, so it BLOCKed,
+  while 0.90 - 0.95 PASSed. That is now deterministic (see below).
+
+No release is known to have been promoted wrongly because of this.
+Establishing that would need each user's gate history.
+
+**The rule now (`core/compare.py`).** The old band did two jobs. They are now
+separate:
+
+- **margin**: `ni_margin` if the row sets it, else `noise_band`. This is the
+  largest drop you tolerate, set in the reviewed (and sealable) registry.
+- **uncertainty**: `SE = sqrt(var_run + var_item)`, where
+  `var_run = (band/2)^2 * (1 + 1/n_runs)`. `var_item` is an Agresti-Caffo
+  variance on rows with `item_uncertainty: binomial`.
+- **decision**, with `L = gain - 1.6449 * SE`:
+  - `gain < -margin` → REGRESSION
+  - `L < -margin` → INSUFFICIENT_EVIDENCE
+  - otherwise → PASS
+
+On hard rows, REGRESSION and INSUFFICIENT_EVIDENCE BLOCK (exit 1). On soft
+rows they WARN.
+
+What this means for you:
+
+- **Deterministic metrics** (band 0, the pytest and `/eval-prove` profiles)
+  behave as before.
+- **Without `ni_margin`** the new rule is never looser than 1.x. A property
+  test checks this on 5,000 random cases.
+- **Noisy metrics with a zero or small margin** will now BLOCK as
+  INSUFFICIENT_EVIDENCE where 1.x PROMOTEd. That is the fix, not a
+  regression. With run noise sigma, a single candidate run can certify a
+  margin of roughly `1.645 * sigma * sqrt(1 + 1/n_runs)` plus the observed
+  drop.
+- **Boundary.** A drop exactly equal to the margin is tolerated, within a
+  relative 1e-9. It no longer depends on float rounding.
+
+**Migrating a noisy row:** choose one.
+
+- Set `ni_margin` to the largest drop you can accept. This is a product
+  decision, written down and reviewed. Diff-lint flags it as WEAKENING when
+  it is wider than the old `noise_band`.
+- Add baseline runs.
+- Add items and emit `<metric>__n` with `item_uncertainty: binomial`.
+- Pin `eval-conductor==1.4.4` until you decide. Pinning keeps the defect.
+
+### New: paired item-level gate (`core/paired.py`, `--items`)
+
+`/eval-gate --items evals/items.json` (and `/eval-explain --items ...`)
+judges the release on per-item results scored by both baseline and
+candidate:
+
+- **Quality rows.** Paired non-inferiority with a cluster bootstrap. Items
+  that share a `cluster` are resampled together. The run uses 10,000
+  resamples and a fixed seed, and records both. The bound is widened by
+  `sqrt(k/(k-1))`. Fewer than 30 clusters gives INSUFFICIENT_EVIDENCE. Every
+  row must pass (intersection-union), so no multiplicity correction is
+  needed for PROMOTE.
+- **`critical: true` rows** (values 0/1, threshold = r_max):
+  - Any item the baseline passed and the candidate fails is a
+    CRITICAL_FAILURE, whatever the averages say.
+  - Otherwise the Clopper-Pearson one-sided 95% upper bound must be at most
+    r_max. If it is not, the verdict is INSUFFICIENT_EVIDENCE, and the
+    message says how many items are needed.
+- **`llm_judge` rows** are judged only after the judge is calibrated:
+  - At least 50 human-labelled items in `judge_calibration`.
+  - Cohen's kappa one-sided 95% bootstrap lower bound at least
+    `judge_kappa_min` (default 0.60).
+  - A failing judge is JUDGE_INVALID. Too few items, or a single label
+    class, is INSUFFICIENT_EVIDENCE.
+- **Malformed input fails closed:**
+  - A metric present in one arm only, or a non-finite score, is
+    INVALID_MEASUREMENT.
+  - Duplicate ids or a bad structure exit 2.
+- **Receipts** hash the items file (`inputs.items_sha256`).
+
+### Other changes
+
+- **`Verdict` gains fields:** `code`, `margin` and `lower_bound`. They have
+  defaults, so positional constructors still work. `code` is one of `OK`,
+  `MONITOR_ONLY`, `THRESHOLD_BREACH`, `REGRESSION`, `INSUFFICIENT_EVIDENCE`,
+  `INVALID_MEASUREMENT`, `INVALID_BASELINE`, `MISSING_METRIC`,
+  `CRITICAL_FAILURE`, `JUDGE_INVALID`.
+- **New `compare.decision_code()`.** It returns `INSUFFICIENT_EVIDENCE` when
+  every BLOCK is an insufficiency. The gate prints
+  `DECISION: BLOCK  [INSUFFICIENT_EVIDENCE: ...]`. The exit code stays 1.
+- **`Verdict.band` meaning has changed.** It is now the measured run-noise
+  band. In 1.x it was the max of the registry and measured bands. The gate
+  table shows `noise` and `margin` columns.
+- **Receipts:** verdicts carry `code`, `margin` and `lower_bound`. The
+  schema stays `eval-receipt/v1`; the fields are additive.
+- **Registry lint:** accepts and validates `ni_margin` (>= 0),
+  `item_uncertainty` (`binomial`), `critical` (bool; lower_better;
+  0 < threshold < 1) and `judge_kappa_min` (llm_judge rows only, in (0, 1]).
+- **Diff lint:** tracks the effective margin. Widening it, including a first
+  `ni_margin` wider than the old `noise_band`, is WEAKENING. So is removing
+  `item_uncertainty`, unmarking `critical`, or lowering `judge_kappa_min`.
+- **`/eval-init`** vendors `paired.py`.
+- **Existing tests that pinned the defective behaviour were changed:**
+  - "measured band overrides registry band" now asserts BLOCK.
+  - The sigma-band outlier case is now INSUFFICIENT_EVIDENCE.
+  - The end-to-end "in-band candidate promotes" now promotes a clearly
+    non-worse candidate and asserts INSUFFICIENT_EVIDENCE for the old one.
+
+  Each change is commented in place.
+
+### Known limits (for independent statistical review)
+
+- **Calibration of the false-PASS rate.** Simulated at the margin boundary
+  (true change = -margin, 1,000 replications each), the rate was:
+  - 6.0% for independent items, n = 150;
+  - 5.3% for 40 clusters of 5;
+  - nominal 5%, Monte-Carlo SE about 0.7%.
+
+  The percentile bootstrap may be slightly anticonservative at small n. BCa
+  or a studentized bootstrap are candidates.
+- **Aggregate rule assumptions.** It uses a normal quantile, not t, at small
+  `n_runs`. It treats run noise and item sampling as independent variance
+  components. On paired data the Agresti-Caffo term is unpaired and
+  therefore conservative.
+- **Trust in producer counts.** `<metric>__n` and per-item scores come from
+  your eval. The gate checks that they are consistent (k/n integrality,
+  equal to the baseline's count), not that they are honest.
+- **Not implemented:** judge disagreement routing (double scoring), judge
+  miss rate on human-labelled critical failures, weighted kappa, and a
+  native three-state exit code.
+- **Self-approval.** Diff-lint cannot stop a registry owner from choosing
+  an oversized margin. It can only make the choice visible.
+
+
 ## 1.4.4 — 2026-11-19
 
 ### Fail-closed gaps (audit, Nov 2026)

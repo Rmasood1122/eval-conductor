@@ -28,6 +28,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from compare import Verdict, decide            # noqa: E402
+from paired import decide_paired               # noqa: E402
 from promote import (extract_scores, load_registry, manifest_mismatch,  # noqa: E402
                      missing_candidate_help, registry_hash_mismatch)
 
@@ -74,18 +75,45 @@ def explain_verdict(v: Verdict, spec: dict, has_baseline: bool) -> str:
                   "        under test made the system worse than that bar; find the change.",
                   "        If the bar itself is wrong, that is a separate reviewed PR with a",
                   "        justification in evals/registry_changes.yaml — not a tweak here."]
-    elif r.startswith("regression beyond band"):
+    elif r.startswith("regression beyond margin"):
         delta = v.candidate - (v.baseline_mean or 0.0)
+        m = v.margin if v.margin is not None else 0.0
         lines += [f"   what happened: RELATIVE drop vs baseline. candidate {_units(v.candidate)} "
-                  f"vs baseline centre {_units(v.baseline_mean or 0.0)}, band ±{_units(v.band)}.",
-                  f"   how far: moved {_units(delta)}; anything beyond ±{_units(v.band)} is "
-                  f"outside measured noise.",
+                  f"vs baseline centre {_units(v.baseline_mean or 0.0)}, margin {_units(m)}.",
+                  f"   how far: moved {_units(delta)}; the registry tolerates a drop of at "
+                  f"most {_units(m)} (±{_units(m)}).",
                   "   fix: the threshold is fine — the system got worse than it was. Diff the",
-                  "        change set against the baseline commit. If you believe this is noise,",
-                  "        the honest test is MORE baseline runs (data), not a wider band (guess).",
+                  "        change set against the baseline commit. Measured noise no longer",
+                  "        widens the margin (2.0.0): a noisy eval cannot pass more easily.",
                   "   is a baseline refresh fair here? Only if an INTENDED change already landed",
                   "        on main and was reviewed. Refreshing because this run is red is the",
                   "        threshold-editing move in a different hat."]
+    elif v.code == "INSUFFICIENT_EVIDENCE":
+        lines += ["   what happened: INSUFFICIENT EVIDENCE. No regression was shown, but the",
+                  "        data cannot rule out a drop larger than the margin, so the release",
+                  "        is not automatic. \"Not significantly worse\" is not \"safe\".",
+                  f"   detail: {r}"]
+        if v.lower_bound is not None and v.margin is not None:
+            lines += [f"   how far: the smallest margin this evidence could certify is "
+                      f"{_units(max(0.0, -v.lower_bound))}; the registry margin is "
+                      f"{_units(v.margin)}."]
+        lines += ["   fix: gather more evidence: more items or more runs (a wider baseline",
+                  "        with more runs shrinks run noise; a larger item set shrinks",
+                  "        item-sampling error). Widening ni_margin is a reviewed registry",
+                  "        change with a justification, never a way to turn this green."]
+    elif v.code == "CRITICAL_FAILURE":
+        lines += ["   what happened: CRITICAL FAILURE. An item the baseline handled now fails",
+                  "        critically. Averages cannot offset this: one harmful answer blocks.",
+                  f"   detail: {r}",
+                  "   fix: inspect each listed item and fix the cause. Re-tagging an item as",
+                  "        non-critical is a reviewed change to the critical set, not a fix."]
+    elif v.code == "JUDGE_INVALID":
+        lines += ["   what happened: the LLM judge for this metric does not agree with human",
+                  "        labels well enough to gate a release (Cohen's kappa lower bound",
+                  "        below the registry bar). Its scores are not a measurement yet.",
+                  f"   detail: {r}",
+                  "   fix: improve the judge prompt/model and re-calibrate on human labels,",
+                  "        or demote the row to monitor_only in a reviewed registry change."]
     else:
         lines += [f"   what happened: {r}"]
     if not has_baseline and v.status != "BLOCK":
@@ -94,15 +122,20 @@ def explain_verdict(v: Verdict, spec: dict, has_baseline: bool) -> str:
     return "\n".join(lines)
 
 
-def explain(registry: list[dict], scores: dict, baseline: dict | None) -> tuple[str, str]:
-    """(decision, text). Same decision the gate makes."""
-    decision, verdicts = decide(registry, scores, baseline)
+def explain(registry: list[dict], scores: dict, baseline: dict | None,
+            items: object = None) -> tuple[str, str]:
+    """(decision, text). Same decision the gate makes (paired when `items`)."""
+    if items is not None:
+        decision, verdicts = decide_paired(registry, items)
+        baseline = baseline or {"paired": True}  # a paired run always compares
+    else:
+        decision, verdicts = decide(registry, scores, baseline)
     specs = {s["name"]: s for s in registry}
     out = [f"DECISION: {decision}"]
     bad = [v for v in verdicts if v.status != "PASS"]
     if not bad:
         out.append("Every metric passed its threshold" +
-                   (" and sat inside its noise band." if baseline else
+                   (" and was shown non-inferior to the baseline." if baseline else
                     " (no baseline: regression detection OFF)."))
     for v in bad:
         out.append("")
@@ -122,6 +155,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--registry", default="evals/registry.yaml")
     ap.add_argument("--baseline", default="evals/baseline.json")
     ap.add_argument("--candidate", default="evals/candidate.json")
+    ap.add_argument("--items", default=None,
+                    help="per-item results (same file passed to the gate)")
     args = ap.parse_args(argv)
 
     bp, cp, rp = Path(args.baseline), Path(args.candidate), Path(args.registry)
@@ -154,7 +189,16 @@ def main(argv: list[str] | None = None) -> int:
               "(evals/registry_changes.yaml) and a re-run — not a bypass.")
         return 1
 
-    decision, text = explain(registry, scores, baseline)
+    items = None
+    if args.items:
+        try:
+            items = json.loads(Path(args.items).read_text())
+            decision, text = explain(registry, scores, baseline, items)
+        except (OSError, json.JSONDecodeError, ValueError) as exc:
+            print(f"FAIL: items file {args.items}: {exc}", file=sys.stderr)
+            return 2
+    else:
+        decision, text = explain(registry, scores, baseline)
     print(text)
     return 0 if decision == "PROMOTE" else 1
 

@@ -47,14 +47,18 @@ def test_outlier_hides_regression_under_sigma_but_not_mad():
     spec_mad = {**GOOD, "name": "acc", "band_method": "mad"}
     v_sigma = judge_metric(spec_sigma, cand, b)
     v_mad = judge_metric(spec_mad, cand, b)
-    assert v_sigma.status == "PASS", (v_sigma.band, v_sigma.reason)  # swallowed
+    # 1.x: the sigma band swallowed this (PASS). 2.0.0 (EVAL-NC-001): the wide
+    # band is uncertainty, so sigma can no longer certify it either.
+    assert v_sigma.status == "BLOCK", (v_sigma.band, v_sigma.reason)
+    assert v_sigma.code == "INSUFFICIENT_EVIDENCE"
     assert v_mad.status == "BLOCK", (v_mad.band, v_mad.reason)       # caught
+    assert v_mad.code == "REGRESSION"
     assert v_mad.baseline_mean == b["median"]
 
 
 def test_mad_falls_back_to_sigma_on_old_baseline():
-    old = {"mean": 0.95, "band_2sigma": 0.02}   # pre-F-E2 baseline shape
-    v = judge_metric({**GOOD, "name": "acc", "band_method": "mad"}, 0.94, old)
+    old = {"mean": 0.95, "band_2sigma": 0.0}    # pre-F-E2 baseline shape
+    v = judge_metric({**GOOD, "name": "acc", "band_method": "mad"}, 0.95, old)
     assert v.status == "PASS" and v.baseline_mean == 0.95
 
 

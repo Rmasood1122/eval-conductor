@@ -158,6 +158,8 @@ def test_malformed_baseline_blocks(baseline):
 
 # guard: must keep passing
 def test_valid_baseline_still_judged():
+    # band 0: with a zero margin (noise_band 0.0) any measured noise would make
+    # this INSUFFICIENT_EVIDENCE under the 2.0.0 rule (EVAL-NC-001).
     decision, _ = decide(SPEC, {"m": 0.9},
-                         {"metrics": {"m": {"mean": 0.9, "band_2sigma": 0.02}}})
+                         {"metrics": {"m": {"mean": 0.9, "band_2sigma": 0.0}}})
     assert decision == "PROMOTE"

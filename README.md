@@ -87,16 +87,24 @@ placeholder evidence three times (preserved in the committed ledger) and found t
 - **Stale baseline / tampered registry → BLOCK.** The registry hash is recomputed
   from disk, so editing it after the baseline can't ride a stale attestation.
 - **Partial eval run → refused.** A run cut short by a cost ceiling gates nothing.
+- **"Not significantly worse" is not a pass (2.0.0).** A hard metric PROMOTEs only
+  when the one-sided 95% lower bound on its change clears the reviewed margin
+  (`ni_margin`, else `noise_band`). Measured noise and item-sampling error can only
+  make the gate stricter; when the data can't rule out a drop bigger than the margin
+  the verdict is `INSUFFICIENT_EVIDENCE` and the release blocks. With per-item
+  results, `--items` judges the release paired (cluster bootstrap), blocks on any new
+  critical failure, and refuses an LLM judge that isn't calibrated against human
+  labels (Cohen's kappa). See CHANGELOG 2.0.0 for what changed and how to migrate.
 - **Zero tests executed → 0.0, not 1.0** in the gate; and `/eval-prove` refuses
   it outright (CANNOT PROVE) — a run that measured nothing is never a green badge.
 
 ```
 $ /eval-gate
 
-metric          block      cand     base    band  status  reason
-test_pass_rate  hard     0.6667      -    0.0000  BLOCK   threshold breach: 0.6667 vs 1.0 (higher_better)
-test_count      hard     3.0000      -    0.0000  PASS    ok
-test_failures   hard     1.0000      -    0.0000  BLOCK   threshold breach: 1.0000 vs 0.0 (lower_better)
+metric          block      cand     base   noise  margin  status  reason
+test_pass_rate  hard     0.6667      -    0.0000  0.0000  BLOCK   threshold breach: 0.6667 vs 1.0 (higher_better)
+test_count      hard     3.0000      -    0.0000  0.0000  PASS    ok
+test_failures   hard     1.0000      -    0.0000  0.0000  BLOCK   threshold breach: 1.0000 vs 0.0 (lower_better)
 
 DECISION: BLOCK            (exit 1 — CI stops here)
 ```
@@ -141,6 +149,11 @@ Honesty is the product, so here are the limits in plain sight:
   *enough*. A pre-committed weak bar is still weak. A shared-secret key can't stop its
   holder backdating the timestamp, which is why ordering rests on pushed history, not
   the clock.
+- A **PROMOTE** on a noisy or LLM-judged metric proves non-inferiority under the
+  gate's statistical model (normal approximation for run noise, Agresti-Caffo for
+  item counts, a percentile cluster bootstrap for paired items) at the margin your
+  registry sets. It does **not** prove the margin is the right one, that your items
+  represent production traffic, or that the producer of the scores was honest.
 - A **green `/eval-prove` badge** proves "not worse than before," not "good." The badge
   always shows the test count so it can't imply coverage it doesn't have.
 

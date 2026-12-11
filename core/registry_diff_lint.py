@@ -35,6 +35,11 @@ What "weakening" means, per field (direction-aware):
              (the opposite tightens the gate -> allowed)
   blocking   hard > soft > monitor_only; any move DOWN     -> WEAKENING
   noise_band widened (increased)                           -> WEAKENING
+  ni_margin  effective margin (ni_margin, else noise_band) widened,
+             including a first adoption wider than noise_band   -> WEAKENING
+  item_uncertainty  removed                                -> WEAKENING
+  critical   true -> false                                 -> WEAKENING
+  judge_kappa_min  lowered (absent counts as 0.6)          -> WEAKENING
   online     true -> false (gate stops running in prod)    -> WEAKENING
   removed    a metric row deleted                          -> WEAKENING
   added      a new metric row                              -> NEUTRAL (safe)
@@ -156,6 +161,45 @@ def diff_rows(old_row: dict, new_row: dict) -> list[Change]:
         changes.append(Change(name, "noise_band", old_row.get("noise_band"),
                               new_row.get("noise_band"), kind,
                               f"noise_band {oban} -> {nban}"))
+
+    # effective non-inferiority margin (2.0.0): ni_margin, else noise_band.
+    # Tracked whenever either side sets ni_margin, so a first adoption of a
+    # margin wider than the old noise_band is caught, and so is removing a
+    # margin that was tighter than noise_band.
+    if "ni_margin" in old_row or "ni_margin" in new_row:
+        om = _num(old_row.get("ni_margin", old_row.get("noise_band")))
+        nm = _num(new_row.get("ni_margin", new_row.get("noise_band")))
+        if om != nm:
+            kind = ("WEAKENING" if (om is None or nm is None or nm > om)
+                    else "STRENGTHENING")
+            changes.append(Change(name, "ni_margin", old_row.get("ni_margin"),
+                                  new_row.get("ni_margin"), kind,
+                                  f"effective margin {om} -> {nm}"))
+
+    # item_uncertainty: dropping it removes item-sampling uncertainty
+    oi, ni = old_row.get("item_uncertainty"), new_row.get("item_uncertainty")
+    if oi != ni:
+        kind = ("WEAKENING" if oi is not None else "STRENGTHENING")
+        changes.append(Change(name, "item_uncertainty", oi, ni, kind,
+                              f"item_uncertainty {oi!r} -> {ni!r}"))
+
+    # critical: un-marking a critical row turns off the zero-new-failures rule
+    oc, nc = old_row.get("critical") is True, new_row.get("critical") is True
+    if oc != nc:
+        changes.append(Change(name, "critical", oc, nc,
+                              "WEAKENING" if oc else "STRENGTHENING",
+                              f"critical {oc} -> {nc}"))
+
+    # judge_kappa_min: a lower bar accepts a less reliable judge
+    ok_, nk = _num(old_row.get("judge_kappa_min")), _num(new_row.get("judge_kappa_min"))
+    if ok_ != nk and (ok_ is not None or nk is not None):
+        from_default = 0.6 if ok_ is None else ok_
+        to_default = 0.6 if nk is None else nk
+        if from_default != to_default:
+            changes.append(Change(name, "judge_kappa_min", ok_, nk,
+                                  "WEAKENING" if to_default < from_default
+                                  else "STRENGTHENING",
+                                  f"judge_kappa_min {from_default} -> {to_default}"))
 
     # online: a gate that stops running online stops catching prod regressions
     oo, no = old_row.get("online"), new_row.get("online")
