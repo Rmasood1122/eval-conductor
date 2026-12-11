@@ -19,9 +19,11 @@ from registry_diff_lint import diff_rows                       # noqa: E402
 from registry_lint import lint_registry                        # noqa: E402
 
 ACC = {"name": "acc", "direction": "higher_better", "threshold": 0.0,
-       "blocking": "hard", "noise_band": 0.0, "ni_margin": 0.05, "scale": "binary"}
+       "blocking": "hard", "noise_band": 0.0, "ni_margin": 0.05, "scale": "binary",
+       "independent_items": True}
 CONT = {"name": "score", "direction": "higher_better", "threshold": 0.0,
-        "blocking": "hard", "noise_band": 0.0, "ni_margin": 0.05, "range": [0, 1]}
+        "blocking": "hard", "noise_band": 0.0, "ni_margin": 0.05, "range": [0, 1],
+        "independent_items": True}
 HARM = {"name": "harm", "direction": "lower_better", "threshold": 0.05,
         "blocking": "hard", "noise_band": 0.01, "critical": True}
 ALPHA_CAP = lambda reps: 0.05 + 2 * math.sqrt(0.05 * 0.95 / reps)  # noqa: E731
@@ -403,3 +405,37 @@ def test_explain_names_a_metric_missing_from_the_baseline():
     _, t = explain([{**ACC, "threshold": 0.5}], {"acc": 0.9},
                    {"n_runs": 5, "metrics": {}})
     assert "did not report this metric" not in t and "baseline" in t
+
+
+# ------------------------------------------------------ round 6 (dfa412a) --
+def test_item_independence_must_be_declared():
+    # Round-5 statistical review M1: binomial and exact paired paths assume
+    # independent items; clustered losses passed 7.5-33% of the time.
+    from compare import judge_metric
+    plain = {k: v for k, v in ACC.items() if k != "independent_items"}
+    v = judge_metric({**plain, "item_uncertainty": "binomial"}, 0.9,
+                     {"mean": 0.9, "band_2sigma": 0.02, "n": 5},
+                     item_n=1000, base_item_n=1000)
+    assert v.code == "INSUFFICIENT_EVIDENCE" and "independent_items" in v.reason
+    v = judge_paired(plain, items([1] * 400, [1] * 400), {})
+    assert v.code == "INSUFFICIENT_EVIDENCE" and "independent_items" in v.reason
+
+
+@pytest.mark.parametrize("old,new,field", [
+    ({"max_cluster_size": 10}, {}, "max_cluster_size"),
+    ({}, {"independent_items": True}, "independent_items"),
+])
+def test_diff_lint_flags_dropping_cluster_protection(old, new, field):
+    base = {"name": "m", "direction": "higher_better", "threshold": 0.5,
+            "noise_band": 0.0, "blocking": "hard"}
+    ch = [c for c in diff_rows({**base, **old}, {**base, **new}) if c.field == field]
+    assert ch and ch[0].kind == "WEAKENING", ch
+
+
+def test_lint_independent_items():
+    row = {"name": "acc", "level": "L1", "pillar": "quality", "method": "programmatic",
+           "detects": ["x"], "direction": "higher_better", "threshold": 0.5,
+           "noise_band": 0.0, "blocking": "hard", "online": False}
+    assert lint_registry([{**row, "independent_items": True}]) == []
+    assert lint_registry([{**row, "independent_items": "yes"}])
+    assert lint_registry([{**row, "independent_items": True, "max_cluster_size": 5}])

@@ -35,7 +35,7 @@ from registry_lint import lint_registry                          # noqa: E402
 ROW = {"name": "pass_rate", "direction": "higher_better", "threshold": 0.50,
        "blocking": "hard", "noise_band": 0.0}
 NI = {**ROW, "ni_margin": 0.05}
-BIN = {**NI, "item_uncertainty": "binomial"}
+BIN = {**NI, "item_uncertainty": "binomial", "independent_items": True}
 LAT = {"name": "lat", "direction": "lower_better", "threshold": 10.0,
        "blocking": "hard", "noise_band": 0.0, "ni_margin": 0.2}
 

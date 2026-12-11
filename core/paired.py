@@ -550,6 +550,13 @@ def judge_paired(spec: dict, items: list[dict], cal: dict, *,
                  cand_mean, base_mean, margin)
 
     clustered = any("cluster" in it for it, _, _ in pairs)
+    if "max_cluster_size" not in spec and spec.get("independent_items") is not True:
+        # Round-5 review M1: unlabelled clustered losses passed the exact
+        # bound 24-33% of the time. Independence is declared, not assumed.
+        return V(tier_status(blocking), f"INSUFFICIENT_EVIDENCE: {name} must "
+                 "declare independent_items: true or max_cluster_size in the "
+                 "reviewed registry — the paired bound depends on it",
+                 "INSUFFICIENT_EVIDENCE", cand_mean, base_mean, margin)
     if "max_cluster_size" in spec:
         # The registry says this metric is clustered; the run under test must
         # not be able to drop the labels and be judged as independent items

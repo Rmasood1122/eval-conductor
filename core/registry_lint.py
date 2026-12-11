@@ -42,7 +42,7 @@ REQUIRED_KEYS = {"name", "level", "pillar", "method", "detects",
                  "direction", "threshold", "noise_band", "blocking", "online"}
 OPTIONAL_KEYS = {"judge_prompt", "band_method", "ni_margin", "item_uncertainty",
                  "critical", "judge_kappa_min", "scale", "range", "deterministic",
-                 "max_cluster_size"}
+                 "max_cluster_size", "independent_items"}
 ALLOWED_KEYS = REQUIRED_KEYS | OPTIONAL_KEYS
 BAND_METHODS = {"sigma", "mad"}
 ITEM_UNCERTAINTY = {"binomial"}
@@ -161,6 +161,12 @@ def lint_registry(rows: object) -> list[str]:
                                           or mcs < 1):
             errors.append(f"{where}: max_cluster_size must be a whole number >= 1, "
                           f"got {mcs!r}")
+        if "independent_items" in row:
+            if not isinstance(row["independent_items"], bool):
+                errors.append(f"{where}: independent_items must be a bool")
+            elif row["independent_items"] and "max_cluster_size" in row:
+                errors.append(f"{where}: set independent_items: true or "
+                              "max_cluster_size, not both")
         if "deterministic" in row and not isinstance(row["deterministic"], bool):
             errors.append(f"{where}: deterministic must be a bool")
         if "band_method" in row and row["band_method"] not in BAND_METHODS:

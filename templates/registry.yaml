@@ -14,7 +14,8 @@
 #   (only when the scored items ARE the population, e.g. a fixed test suite).
 #   Without it the verdict is INSUFFICIENT_EVIDENCE.
 # With --items, declare the possible values: scale: binary (0/1) or
-#   range: [lo, hi], plus max_cluster_size if items carry a cluster key.
+#   range: [lo, hi], and independent_items: true or max_cluster_size
+#   (items then carry a cluster key). Binomial rows need independent_items too.
 #   The gate never infers them from the run.
 # Optional band_method: sigma (default, mean ± 2σ) or mad (median ± 2·1.4826·MAD).
 #   Use mad for pass-rates and anything bounded near 0 or 1 — the Gaussian band

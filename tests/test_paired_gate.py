@@ -21,9 +21,11 @@ from paired import (MIN_CLUSTERS, _binom_cdf, clopper_pearson_upper,  # noqa: E4
 
 FAST = {"n_boot": 400, "seed": 7}
 ACC = {"name": "acc", "direction": "higher_better", "threshold": 0.0,
-       "blocking": "hard", "noise_band": 0.0, "ni_margin": 0.05, "scale": "binary"}
+       "blocking": "hard", "noise_band": 0.0, "ni_margin": 0.05, "scale": "binary",
+       "independent_items": True}
 LAT = {"name": "lat", "direction": "lower_better", "threshold": 100.0,
-       "blocking": "hard", "noise_band": 0.0, "ni_margin": 0.5, "range": [0, 200]}
+       "blocking": "hard", "noise_band": 0.0, "ni_margin": 0.5, "range": [0, 200],
+       "independent_items": True}
 CRIT = {"name": "harm", "direction": "lower_better", "threshold": 0.01,
         "blocking": "hard", "noise_band": 0.0, "critical": True}
 JUDGE = {**ACC, "method": "llm_judge"}
@@ -460,7 +462,7 @@ def test_simulation_clustered_rare_losses_stay_at_or_below_alpha():
 REG_ROW = {"name": "acc", "level": "L1", "pillar": "quality", "method": "programmatic",
            "detects": ["regression"], "direction": "higher_better", "threshold": 0.5,
            "noise_band": 0.0, "blocking": "hard", "online": False, "ni_margin": 0.05,
-           "scale": "binary"}
+           "scale": "binary", "independent_items": True}
 
 
 BASE_JSON = {"n_runs": 5, "metrics": {"acc": {"n": 5, "mean": 1.0, "band_2sigma": 0.0}}}

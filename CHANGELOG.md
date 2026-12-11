@@ -35,10 +35,14 @@ separate:
     rates.
   - `var_item` is an Agresti-Caffo variance on rows with
     `item_uncertainty: binomial`. That needs `<metric>__n` in the candidate
-    and in the baseline, and the two must be equal.
+    and in the baseline, and the two must be equal. It assumes independent
+    items, so the row must also declare `independent_items: true`
+    (reviewed; diff-lint WEAKENING); otherwise INSUFFICIENT_EVIDENCE. For
+    clustered items use `--items` with `max_cluster_size`.
 - **quantile**: Student t at `n-1` degrees of freedom, because sigma is
-  estimated. With fewer than 2 baseline runs and no item variance, noise
-  cannot be estimated, so the result is INSUFFICIENT_EVIDENCE.
+  estimated. Fewer than 2 baseline runs, or no run count, is
+  INSUFFICIENT_EVIDENCE on every row. A 2-run baseline is legal but nearly
+  useless (t at 1 df is 6.31); use 5 or more.
 - **item evidence**: run-to-run noise never measures which items were
   sampled. So a row PASSes only when item sampling is measured
   (`item_uncertainty: binomial` with `<metric>__n`, or `--items`, where the
@@ -85,7 +89,11 @@ What this means for you:
   reviewed `deterministic: true`. Without it the verdict is
   INSUFFICIENT_EVIDENCE, and the gate says which evidence is missing. Mark a
   row deterministic only when the scored items ARE the population you care
-  about (a fixed test suite), not a sample of it. Rows with no baseline keep
+  about (a fixed test suite), not a sample of it, AND the candidate is
+  replay-deterministic like the baseline: the gate takes run noise only from
+  the baseline, so a deterministic baseline with a stochastic candidate (a
+  temperature or serving change) passed 58-65% of true regressions at the
+  margin in independent simulation. Rows with no baseline keep
   1.x threshold-only behaviour. `/eval-prove` has no baseline comparison and
   is unaffected. **Expect your gate to go INSUFFICIENT_EVIDENCE on upgrade
   until your eval emits per-item results or item counts.**
@@ -144,6 +152,9 @@ Per row:
   draws. The bootstrap and t bounds of the first draft are no longer used.
 - **All quality rows:**
   - Fewer than 30 clusters → INSUFFICIENT_EVIDENCE.
+  - The row must declare `independent_items: true` or `max_cluster_size`
+    (reviewed). Unlabelled clustered losses passed the exact bound 24-33% of
+    the time when independence was assumed.
   - Items with a `cluster` key need a reviewed `max_cluster_size`; a larger
     cluster is INVALID_MEASUREMENT. The observed largest cluster is not a
     bound: a rare all-loss cluster absent from the sample passed 34-99% of
@@ -230,7 +241,7 @@ head (eb48e86).
 | Paired 0/1, clusters | size predicts loss (90% singletons, 10% of 50) | 42%-56% (k = 100-150) | 0% (k = 150 and 400, 200 reps each) |
 | Paired 0/1 | rare one-directional losses, independent items | 0%-2.6% | unchanged (exact bound) |
 | Aggregate | normal run noise, n_runs 2-10 | 4.3%-5.0% | unchanged |
-| Aggregate | pass rate judged on run noise only | 4.7%-9.0% (worst near p = 0.95) | cannot PASS unless `deterministic: true` (then still up to 9.0%) |
+| Aggregate | pass rate judged on run noise only | 4.7%-9.0% (worst near p = 0.95) | cannot PASS unless `deterministic: true` (assumes a deterministic candidate too; see above) |
 | Aggregate | `item_uncertainty: binomial`, run count recorded (≥ 2), independent items | — | 3.1%-5.6% (6.65% at N = 50, margin 0.02; 5.5-6.2% near p = 0.99) |
 
 CI asserts the round-3 designs at ≤ α + 2 SE (`tests/test_round3_review_fixes.py`).
@@ -248,9 +259,15 @@ proportionally more items; declare the tightest range the metric can take.
 
 Known limits:
 
-- **Pass-rate rows judged only on run noise.** These assume the candidate
-  has the baseline's variance; they run anticonservative (up to 9.0% near
-  p = 0.95). Use `item_uncertainty: binomial` or `--items` for pass rates.
+- **`deterministic: true` rows** are judged on baseline run noise only. They
+  assume the candidate has the baseline's variance: up to 9.0% near
+  p = 0.95 when both are stochastic, and 58-65% when the baseline is
+  deterministic and the candidate is not. Use item evidence where you can.
+- **Item independence is declared, not verified.** `independent_items: true`
+  and cluster labels come from reviewed config and the producer. Clustered
+  losses declared independent passed 7.5-33% in simulation.
+- **Best-of-N candidate runs.** Running the candidate eval several times and
+  gating only the best run is not visible to the gate or its receipts.
 - **Agresti-Caffo item variance is unpaired.** With negatively paired
   failures (disjoint failure sets) it ran up to about 12% at p ≈ 0.5
   (6-8% at p 0.8-0.9) in adversarial simulation. Use `--items` for a

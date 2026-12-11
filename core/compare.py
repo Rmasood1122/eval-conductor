@@ -31,10 +31,12 @@ regressed" was read as "safe". 2.0.0 separates the two jobs that band did:
             var_item = Agresti-Caffo variance of a difference of proportions,
                        only on rows with `item_uncertainty: binomial`; needs
                        `<metric>__n` (items scored) in candidate AND baseline,
-                       and they must match. Unpaired, so conservative.
+                       and they must match. Assumes independent items: the
+                       row must declare `independent_items: true` (reviewed).
+                       Unpaired (anticonservative for anti-coupled failures).
   quantile  Student t at n-1 degrees of freedom (one-sided 95%): sigma is
-          estimated from n runs. With fewer than 2 baseline runs and no item
-          variance the noise cannot be estimated -> INSUFFICIENT_EVIDENCE.
+          estimated from n runs. Fewer than 2 baseline runs (or no count)
+          -> INSUFFICIENT_EVIDENCE on every row.
   gain    candidate - baseline (higher_better) or baseline - candidate.
   L       gain - q * SE.
 
@@ -89,7 +91,7 @@ def t95(df: int) -> float:
     if df < 1:
         raise ValueError("df must be >= 1")
     if df <= 30:
-        # Fractional df (Welch-Satterthwaite) rounds DOWN: a larger quantile.
+        # A fractional df rounds DOWN: a larger, conservative quantile.
         return _T95[int(math.floor(df)) - 1]
     z = NI_Z
     return (z + (z ** 3 + z) / (4 * df)
@@ -243,6 +245,14 @@ def judge_metric(spec: dict, candidate: float, base: dict | None, *,
         return V("PASS", "ok", "OK", None, margin)
 
     var_item = 0.0
+    if spec.get("item_uncertainty") == "binomial" and spec.get("independent_items") is not True:
+        # Agresti-Caffo assumes independent items; clustered losses (several
+        # questions per document) ran 7.5-22.7% false PASS (round-5 review).
+        return V(tier_status(blocking),
+                 "INSUFFICIENT_EVIDENCE: item_uncertainty: binomial assumes "
+                 "independent items — declare independent_items: true (reviewed) "
+                 "or use --items with max_cluster_size",
+                 "INSUFFICIENT_EVIDENCE", base_mean, margin)
     if spec.get("item_uncertainty") == "binomial":
         if item_n is None:
             return V(tier_status(blocking),
