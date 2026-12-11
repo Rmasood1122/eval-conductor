@@ -55,7 +55,7 @@ def explain_verdict(v: Verdict, spec: dict, has_baseline: bool) -> str:
              f"threshold {_units(v.threshold)}"]
     r = v.reason.removeprefix("paired: ")
 
-    if r.startswith("metric missing"):
+    if v.code == "MISSING_METRIC":
         lines += ["   what happened: the candidate run did not report this metric at all.",
                   "   how far: n/a — there is no number to judge.",
                   "   fix: make the eval emit it again. A missing metric is treated as a",

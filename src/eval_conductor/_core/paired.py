@@ -25,13 +25,12 @@ Per registry row whose metric appears in the items:
                  possible values (round 3; never inferred from the run):
                  `scale: binary` (values 0/1) or `range: [lo, hi]`. Neither ->
                  INSUFFICIENT_EVIDENCE; a value outside -> INVALID_MEASUREMENT.
-                 binary, every cluster the same size (or no clusters): exact,
-                   distribution-free bound from the discordant counts
+                 binary rows without clusters: exact, distribution-free bound
+                   from the discordant counts
                    L = CP_lower(g, n, a/2) - CP_upper(l, n, a/2)  (Bonferroni
-                   over two Clopper-Pearson bounds; with equal-size clusters a
-                   cluster with any loss counts as lost, only an all-gained one
-                   as gained).
-                 range rows, and binary rows with unequal cluster sizes:
+                   over two Clopper-Pearson bounds).
+                 range rows, and every clustered row (declared
+                   max_cluster_size; every item must carry a cluster):
                    empirical Bernstein bound (Maurer & Pontil 2009) on the
                    ITEM-weighted change, via the ratio Z_j = D_j - theta*s_j.
                    Valid at any n for any distribution inside the range, so
@@ -551,6 +550,15 @@ def judge_paired(spec: dict, items: list[dict], cal: dict, *,
                  cand_mean, base_mean, margin)
 
     clustered = any("cluster" in it for it, _, _ in pairs)
+    if "max_cluster_size" in spec:
+        # The registry says this metric is clustered; the run under test must
+        # not be able to drop the labels and be judged as independent items
+        # (round-4 reviews: 12-28% false PASS).
+        unlabelled = [it["id"] for it, _, _ in pairs if "cluster" not in it]
+        if unlabelled:
+            return V("BLOCK", f"{name} declares max_cluster_size but item "
+                     f"{unlabelled[0]!r} has no cluster — fail closed",
+                     "INVALID_MEASUREMENT", cand_mean, base_mean, margin)
     span = 1.0 if scale == "binary" else value_hi - value_lo
     if not clustered and scale == "binary":
         g = sum(1 for d in gains if d > 0)

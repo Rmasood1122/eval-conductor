@@ -65,7 +65,10 @@ def registry_hash_mismatch(raw: object, registry_path: Path) -> str | None:
     if not HEX_RE.fullmatch(claimed.lower()):
         return (f"registry_hash {claimed!r} is not a sha256 hex (prefix) of the "
                 f"registry file — use sha256 of {registry_path} (>=8 hex chars)")
-    actual = hashlib.sha256(registry_path.read_bytes()).hexdigest()
+    try:
+        actual = hashlib.sha256(registry_path.read_bytes()).hexdigest()
+    except OSError:
+        return None  # unreadable: load_registry reports it and exits 2
     if not actual.startswith(claimed.lower()):
         return (f"registry_hash mismatch: candidate attests {claimed!r} but "
                 f"{registry_path} on disk hashes to {actual[:12]}… — the "

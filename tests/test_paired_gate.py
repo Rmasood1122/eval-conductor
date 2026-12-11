@@ -102,9 +102,13 @@ def test_correlated_clusters_cannot_pass_as_independent_items():
             base.append(1)
             cand.append(0 if bad else 1)
             cl.append(f"conv{c}")
-    wide = {**ACC, "ni_margin": 0.3, "max_cluster_size": 10}
+    wide = {**ACC, "ni_margin": 0.3}
     as_items = judge(wide, items(base, cand))
-    as_clusters = judge(wide, items(base, cand, clusters=cl))
+    as_clusters = judge({**wide, "max_cluster_size": 10}, items(base, cand, clusters=cl))
+    # and a clustered row cannot be judged as independent items by dropping
+    # the labels (round-4 reviews)
+    assert judge({**wide, "max_cluster_size": 10}, items(base, cand)).code == \
+        "INVALID_MEASUREMENT"
     assert as_clusters.lower_bound < as_items.lower_bound
 
 

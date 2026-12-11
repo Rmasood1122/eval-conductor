@@ -271,22 +271,22 @@ def judge_metric(spec: dict, candidate: float, base: dict | None, *,
         var_item = ac_variance(candidate, item_n, base_mean, base_item_n)
 
     runs = whole(n_runs)
-    if (runs is None or runs < 2) and var_item == 0.0:
+    if runs is None or runs < 2:
+        # Item variance does not replace run noise: with an unknown or single
+        # run count the measured band was dropped and binomial rows PASSed
+        # 14-42% of true regressions (round-4 statistical review F1).
         return V(tier_status(blocking),
                  f"INSUFFICIENT_EVIDENCE: baseline has {n_runs!r} run(s) of this "
                  "metric; run-to-run noise cannot be estimated from fewer than 2 "
                  "— rebuild it with /eval-baseline (>= 2 runs, 10 recommended)",
                  "INSUFFICIENT_EVIDENCE", base_mean, margin)
     sigma = band / 2.0
-    var_run = sigma ** 2 * (1.0 + centre_factor / runs) if runs else 0.0
+    var_run = sigma ** 2 * (1.0 + centre_factor / runs)
     var = var_run + var_item
-    if runs and runs >= 2 and var > 0.0:
-        # Welch-Satterthwaite: only the run component is estimated from
-        # n_runs-1 df; the item component is a plug-in (review round 3, m6).
-        df = var ** 2 / (var_run ** 2 / (runs - 1)) if var_run > 0.0 else math.inf
-        q = t95(df) if math.isfinite(df) else NI_Z
-    else:
-        q = NI_Z
+    # Student t at n_runs-1 df whenever run noise is measured (conservative).
+    # Welch-Satterthwaite with a plug-in df ran 5.8-7.9% at 2-3 runs (round-4
+    # statistical review F2). Item variance alone is known: normal quantile.
+    q = t95(runs - 1) if var_run > 0.0 else NI_Z
     se = math.sqrt(var)
     gain = (candidate - base_mean) if higher else (base_mean - candidate)
     lb = gain - q * se
@@ -394,6 +394,16 @@ def decide(registry: list[dict], candidate_scores: dict, baseline: dict | None, 
                                     "MISSING_METRIC"))
             continue
         base = base_metrics.get(name) if base_metrics is not None else None
+        if (base_metrics is not None and name in base_metrics
+                and not isinstance(base, dict) and tier != "monitor_only"):
+            # A `null` entry used to read as "no baseline" and switch the row to
+            # threshold-only gating (round-4 review BLOCKER-1).
+            verdicts.append(Verdict(name, tier, float("nan"), None, thr, 0.0,
+                                    "BLOCK" if tier == "hard" else "WARN",
+                                    f"invalid baseline (entry is {type(base).__name__}, "
+                                    "not an object) — regenerate it, fail closed",
+                                    "INVALID_BASELINE"))
+            continue
         raw_value = candidate_scores[name]
         bad_num = isinstance(raw_value, bool) or not isinstance(raw_value, numbers.Real)
         if not bad_num:

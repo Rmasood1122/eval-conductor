@@ -46,7 +46,10 @@ separate:
   (diff-lint: WEAKENING), meaning the scored items ARE the population.
   Otherwise a row whose run-noise bound clears the margin is
   INSUFFICIENT_EVIDENCE. A clear regression is still REGRESSION. With item
-  variance the quantile uses Welch-Satterthwaite degrees of freedom.
+  variance the quantile is still Student t at `n-1` (a Welch df ran 5.8-7.9%
+  at 2-3 runs). Item variance never replaces run noise: fewer than 2 runs,
+  or no run count, is INSUFFICIENT_EVIDENCE on every row. A `null` baseline
+  entry is INVALID_BASELINE.
   (Decided 11 Dec 2026 as the strict, fail-closed option; reversible
   before merge, pending owner confirmation.)
 - **baseline file** must be a JSON object; `null`, a list or a number exits
@@ -228,7 +231,8 @@ head (eb48e86).
 | Paired 0/1, clusters | size predicts loss (90% singletons, 10% of 50) | 42%-56% (k = 100-150) | 0% (k = 150 and 400, 200 reps each) |
 | Paired 0/1 | rare one-directional losses, independent items | 0%-2.6% | unchanged (exact bound) |
 | Aggregate | normal run noise, n_runs 2-10 | 4.3%-5.0% | unchanged |
-| Aggregate | binomial pass rate, no `item_uncertainty` | 4.7%-9.0% (worst near p = 0.95) | unchanged: use `item_uncertainty` or `--items` |
+| Aggregate | pass rate judged on run noise only | 4.7%-9.0% (worst near p = 0.95) | cannot PASS unless `deterministic: true` (then still up to 9.0%) |
+| Aggregate | `item_uncertainty: binomial`, run count recorded (≥ 2), independent items | — | 3.1%-5.6% (6.65% at N = 50, margin 0.02; 5.5-6.2% near p = 0.99) |
 
 CI asserts the round-3 designs at ≤ α + 2 SE (`tests/test_round3_review_fixes.py`).
 
@@ -236,8 +240,10 @@ CI asserts the round-3 designs at ≤ α + 2 SE (`tests/test_round3_review_fixes
 unchanged candidate): it needs at least 346 clusters even with zero
 variance, and about 346 × max_cluster_size / mean cluster size when sizes
 vary, so declare the tightest true size bound. Equal clusters of 5 with 1%
-discordance each way: 0% at 400 clusters, 100% at 800 (the old cluster-count
-exact bound managed 2.8% at 1,500). With item noise sd 0.05 it PROMOTEd 50% at 400 items and 100% at
+item discordance each way: about 30% at 400 clusters, 100% at 600-800 (the
+old cluster-count exact bound managed 2.8% at 1,500). The "0%" false-PASS
+rows for clustered designs at k = 150-400 have near-zero power too; an
+independent review confirmed 0% at k = 6,000-10,000 where power is 100%. With item noise sd 0.05 it PROMOTEd 50% at 400 items and 100% at
 800; with sd 0.15, 5% at 400 and 100% at 800. A wider declared range needs
 proportionally more items; declare the tightest range the metric can take.
 
@@ -247,8 +253,11 @@ Known limits:
   has the baseline's variance; they run anticonservative (up to 9.0% near
   p = 0.95). Use `item_uncertainty: binomial` or `--items` for pass rates.
 - **Agresti-Caffo item variance is unpaired.** With negatively paired
-  failures (disjoint failure sets) it ran 7.8-8.5% in adversarial
-  simulation. Use `--items` for a paired check.
+  failures (disjoint failure sets) it ran up to about 12% at p ≈ 0.5
+  (6-8% at p 0.8-0.9) in adversarial simulation. Use `--items` for a
+  paired check of pass rates where that matters.
+- **Judge validity bootstrap** runs about 5.7% at true kappa 0.60 and
+  balanced labels (within error elsewhere).
 - **The exact paired 0/1 bound is conservative.** With many discordant pairs
   (independent arms at p = 0.85) it needs about 1,500 items to certify a
   0.05 margin. Real paired evals are usually more correlated and need fewer.
@@ -256,8 +265,9 @@ Known limits:
   with unequal clusters. It is only as valid as the declared range and
   `max_cluster_size`, and it assumes clusters are independent. Betting
   confidence sequences (Waudby-Smith & Ramdas) are tighter and are the next
-  step if power matters. Cluster labels come from the producer: dropping
-  them removes the clustering correction (a "consistency, not honesty" limit).
+  step if power matters. A row that declares `max_cluster_size`
+  requires a cluster label on every item; whether the labels are TRUE
+  remains a "consistency, not honesty" limit.
 - **Repeated gating.** Each run is a 5% test; re-running the gate until it
   passes inflates the false-PASS rate. Receipts make retries visible.
 - **Zero-new-critical-failure rule.** It assumes deterministic replay, or a

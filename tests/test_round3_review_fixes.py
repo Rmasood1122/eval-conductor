@@ -366,3 +366,40 @@ def test_rare_unseen_large_cluster_cannot_pass_with_a_declared_bound():
                          items(base, cand, clusters=cl), {})
         passes += v.status == "PASS"
     assert passes / reps <= ALPHA_CAP(reps), passes / reps
+
+
+
+# ------------------------------------------------------ round 5 (c5aa0fc) --
+def test_null_baseline_entry_is_invalid_not_threshold_only():
+    from compare import decide
+    row = {**ACC, "threshold": 0.5}
+    d, (v,) = decide([row], {"acc": 0.60}, {"n_runs": 10, "metrics": {"acc": None}})
+    assert d == "BLOCK" and v.code == "INVALID_BASELINE"
+
+
+@pytest.mark.parametrize("n_runs", [None, 1])
+def test_binomial_row_needs_two_runs_too(n_runs):
+    # Round-4 statistical F1: unknown / single run count dropped run noise and
+    # binomial rows PASSed 14-42% of true regressions.
+    from compare import judge_metric
+    row = {**ACC, "item_uncertainty": "binomial", "ni_margin": 0.05}
+    base = {"mean": 0.90, "band_2sigma": 0.30}
+    v = judge_metric(row, 0.87, base, n_runs=n_runs, item_n=4000, base_item_n=4000)
+    assert v.status == "BLOCK" and v.code == "INSUFFICIENT_EVIDENCE"
+
+
+def test_run_noise_uses_t_at_runs_minus_one():
+    from compare import judge_metric, t95
+    row = {**ACC, "item_uncertainty": "binomial", "ni_margin": 1.0}
+    base = {"mean": 0.5, "band_2sigma": 0.04, "n": 3}
+    v = judge_metric(row, 0.5, base, item_n=1000, base_item_n=1000)
+    var_run = 0.02 ** 2 * (1 + 1 / 3)
+    var_item = (v.lower_bound / -t95(2)) ** 2 - var_run
+    assert var_item > 0  # item variance included, q = t95(2) not Welch
+
+
+def test_explain_names_a_metric_missing_from_the_baseline():
+    from explain import explain
+    _, t = explain([{**ACC, "threshold": 0.5}], {"acc": 0.9},
+                   {"n_runs": 5, "metrics": {}})
+    assert "did not report this metric" not in t and "baseline" in t
