@@ -50,8 +50,7 @@ separate:
   at 2-3 runs). Item variance never replaces run noise: fewer than 2 runs,
   or no run count, is INSUFFICIENT_EVIDENCE on every row. A `null` baseline
   entry is INVALID_BASELINE.
-  (Decided 11 Dec 2026 as the strict, fail-closed option; reversible
-  before merge, pending owner confirmation.)
+  (Strict, fail-closed option; confirmed by the owner on 11 Dec 2026.)
 - **baseline file** must be a JSON object; `null`, a list or a number exits
   2 (`null` used to read as "no baseline" and switch regression detection off).
 - **baseline entries** must carry `band_2sigma` (a missing band is unknown
