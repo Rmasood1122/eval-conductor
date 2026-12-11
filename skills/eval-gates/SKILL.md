@@ -56,7 +56,8 @@ One registry file is the single source of truth: name, direction
    stricter. PASS needs the one-sided 95% lower bound on the change to
    clear the margin; otherwise the verdict is INSUFFICIENT_EVIDENCE, which
    blocks a hard row. When per-item results exist, judge them paired
-   (`--items`, with each row's `scale: binary` or `range` declared): exact
+   (`--items`, with each row's `scale: binary` or `range` and
+   `independent_items: true` or `max_cluster_size` declared): exact
    or distribution-free bounds, zero new critical failures, and an LLM
    judge only gates after Cohen's kappa (lower bound ≥ 0.60 on ≥ 100
    human-labelled items, from a reviewed calibration file — never from the

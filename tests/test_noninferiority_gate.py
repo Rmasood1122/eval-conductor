@@ -460,8 +460,10 @@ def test_diff_lint_tracks_the_effective_margin():
     # removing a margin narrower than noise_band falls back to noise_band: weaker
     assert ("ni_margin", "WEAKENING") in kinds(_row(noise_band=0.10, ni_margin=0.02), _row(noise_band=0.10))
     assert ("ni_margin", "STRENGTHENING") in kinds(_row(ni_margin=0.05), _row(ni_margin=0.03))
-    assert ("item_uncertainty", "WEAKENING") in kinds(_row(item_uncertainty="binomial"), _row())
-    assert ("item_uncertainty", "STRENGTHENING") in kinds(_row(), _row(item_uncertainty="binomial"))
+    # Since round 4 a row needs item evidence to PASS: adding binomial item
+    # variance can unlock a PASS (WEAKENING); removing it is stricter.
+    assert ("item_uncertainty", "STRENGTHENING") in kinds(_row(item_uncertainty="binomial"), _row())
+    assert ("item_uncertainty", "WEAKENING") in kinds(_row(), _row(item_uncertainty="binomial"))
     # an unjustified weakening is a lint error
     assert lint_diff([_row(ni_margin=0.05)], [_row(ni_margin=0.10)], {})
     assert lint_diff([_row(ni_margin=0.05)], [_row(ni_margin=0.03)], {}) == []

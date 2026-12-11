@@ -37,7 +37,7 @@ What "weakening" means, per field (direction-aware):
   noise_band widened (increased)                           -> WEAKENING
   ni_margin  effective margin (ni_margin, else noise_band) widened,
              including a first adoption wider than noise_band   -> WEAKENING
-  item_uncertainty  removed                                -> WEAKENING
+  item_uncertainty  added or changed (can unlock a PASS)   -> WEAKENING
   critical   true -> false                                 -> WEAKENING
   judge_kappa_min  lowered (absent counts as 0.6)          -> WEAKENING
   method     llm_judge -> anything else (drops judge validity) -> WEAKENING
@@ -183,10 +183,12 @@ def diff_rows(old_row: dict, new_row: dict) -> list[Change]:
                                   new_row.get("ni_margin"), kind,
                                   f"effective margin {om} -> {nm}"))
 
-    # item_uncertainty: dropping it removes item-sampling uncertainty
+    # item_uncertainty: since 2.0.0 round 4 a row needs item evidence to PASS,
+    # so ADDING it can unlock a PASS (on its own Agresti-Caffo assumptions);
+    # removing it makes the row stricter (round-7 review).
     oi, ni = old_row.get("item_uncertainty"), new_row.get("item_uncertainty")
     if oi != ni:
-        kind = ("WEAKENING" if oi is not None else "STRENGTHENING")
+        kind = ("WEAKENING" if ni is not None else "STRENGTHENING")
         changes.append(Change(name, "item_uncertainty", oi, ni, kind,
                               f"item_uncertainty {oi!r} -> {ni!r}"))
 

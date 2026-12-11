@@ -95,9 +95,11 @@ placeholder evidence three times (preserved in the committed ledger) and found t
   can't gate until its judge is calibrated against human labels (Cohen's kappa,
   `--judge-calibration`, a reviewed file; never from the run's own output). Run
   noise never measures which items were sampled, so a row with a baseline needs
-  item evidence (`--items`, or item counts) or a reviewed `deterministic: true`.
-  With per-item results, `--items` ADDS paired checks (exact for 0/1 items,
-  a distribution-free bound for declared score ranges) and blocks on any new
+  item evidence (`--items`, or item counts) plus a reviewed declaration of how
+  its items behave (`independent_items: true`, or `max_cluster_size` with a
+  cluster label per item), or a reviewed `deterministic: true`.
+  With per-item results, `--items` ADDS paired checks (exact for independent 0/1
+  items, an empirical Bernstein bound for declared ranges and clusters) and blocks on any new
   critical failure; it can never turn a BLOCK into a PROMOTE. See CHANGELOG 2.0.0 for what changed and how to migrate.
 - **Zero tests executed → 0.0, not 1.0** in the gate; and `/eval-prove` refuses
   it outright (CANNOT PROVE) — a run that measured nothing is never a green badge.
@@ -155,8 +157,8 @@ Honesty is the product, so here are the limits in plain sight:
   the clock.
 - A **PROMOTE** on a noisy or LLM-judged metric proves non-inferiority under the
   gate's statistical model (Student t on run noise, Agresti-Caffo for item counts,
-  exact Clopper-Pearson bounds for paired 0/1 items, an empirical Bernstein bound
-  for other paired items within their declared range) at the margin your registry sets. It does **not** prove the margin is the right one, that your items
+  exact Clopper-Pearson bounds for independent paired 0/1 items, an empirical
+  Bernstein bound for clustered items and declared ranges) at the margin your registry sets. It does **not** prove the margin is the right one, that your items
   represent production traffic, or that the producer of the scores was honest.
 - A **green `/eval-prove` badge** proves "not worse than before," not "good." The badge
   always shows the test count so it can't imply coverage it doesn't have.

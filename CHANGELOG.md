@@ -186,8 +186,11 @@ Per row:
   r_max in (0, 1)):
   - Any item the baseline passed and the candidate fails is a
     CRITICAL_FAILURE.
-  - Otherwise the Clopper-Pearson one-sided 95% upper bound must be at most
-    r_max.
+  - Otherwise the failure-rate upper bound must be at most r_max:
+    Clopper-Pearson one-sided 95% with `independent_items: true`, or the
+    empirical Bernstein bound over clusters with `max_cluster_size`. With
+    neither declared the row is INSUFFICIENT_EVIDENCE, reported after the
+    new-failure and observed-rate checks.
 - **Receipts** hash the items file (`inputs.items_sha256`).
 
 ### Other changes
@@ -213,7 +216,8 @@ Per row:
 - **Diff lint:** these changes are WEAKENING:
   - widening the effective margin, including a first `ni_margin` wider than
     `noise_band`;
-  - removing `item_uncertainty`;
+  - adding or changing `item_uncertainty` (since item evidence is required,
+    it can unlock a PASS; removing it is now stricter);
   - unmarking `critical`;
   - lowering `judge_kappa_min`;
   - moving `method` off `llm_judge`;

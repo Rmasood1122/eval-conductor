@@ -103,10 +103,12 @@ def explain_verdict(v: Verdict, spec: dict, has_baseline: bool) -> str:
                       "        (independent_items: true, or max_cluster_size with a cluster",
                       "        label on every item; scale or range). That is a reviewed",
                       "        registry change: declare what is true, not what passes."]
-        lines += ["   fix: gather more evidence: more items or more runs (a wider baseline",
-                  "        with more runs shrinks run noise; a larger item set shrinks",
-                  "        item-sampling error). Widening ni_margin is a reviewed registry",
-                  "        change with a justification, never a way to turn this green."]
+        else:
+            lines += ["   fix: gather more evidence: more items or more runs (a wider baseline",
+                      "        with more runs shrinks run noise; a larger item set shrinks",
+                      "        item-sampling error)."]
+        lines += ["        Widening ni_margin is a reviewed registry change with a",
+                  "        justification, never a way to turn this green."]
     elif v.code == "CRITICAL_FAILURE":
         lines += ["   what happened: CRITICAL FAILURE. An item the baseline handled now fails",
                   "        critically. Averages cannot offset this: one harmful answer blocks.",

@@ -493,3 +493,33 @@ def test_clustered_binomial_row_can_use_paired_clusters():
     v = judge_metric(row, 0.9, {"mean": 0.9, "band_2sigma": 0.02, "n": 5},
                      paired_items=True)
     assert v.code == "DEFERRED_TO_ITEMS"
+
+
+# ------------------------------------------------------ round 8 (c194e44) --
+def test_clustered_critical_bound_boundary_and_calibration():
+    # power boundary documented in the CHANGELOG: zero failures, docs of 10
+    assert not eb_ratio_passes([(0.0, 10)] * 1722, 1.0, 0.01, size_bound=10)
+    assert eb_ratio_passes([(0.0, 10)] * 1723, 1.0, 0.01, size_bound=10)
+    # false PASS at true rate 1.5 x r_max where the bound has real power
+    rng, reps, passes = random.Random(41), 150, 0
+    for _ in range(reps):
+        cl = [(-10.0 if rng.random() < 0.015 else 0.0, 10) for _ in range(6000)]
+        passes += eb_ratio_passes(cl, 1.0, 0.01, size_bound=10)
+    assert passes / reps <= ALPHA_CAP(reps), passes / reps
+
+
+def test_missing_declaration_does_not_hide_a_new_critical_failure():
+    plain = {k: v for k, v in HARM.items() if k != "independent_items"}
+    v = judge_paired(plain, items([0] * 400, [1] + [0] * 399, "harm"), {})
+    assert v.code == "CRITICAL_FAILURE", v.reason
+    acc = {k: v for k, v in ACC.items() if k != "independent_items"}
+    v = judge_paired(acc, items([1] * 400, [0] * 100 + [1] * 300), {})
+    assert v.code == "REGRESSION", v.reason
+
+
+def test_adding_item_uncertainty_is_weakening():
+    base = {"name": "m", "direction": "higher_better", "threshold": 0.5,
+            "noise_band": 0.0, "blocking": "hard"}
+    ch = [c for c in diff_rows(base, {**base, "item_uncertainty": "binomial"})
+          if c.field == "item_uncertainty"]
+    assert ch and ch[0].kind == "WEAKENING"

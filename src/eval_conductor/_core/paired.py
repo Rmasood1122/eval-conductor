@@ -53,8 +53,12 @@ Per registry row whose metric appears in the items:
                    any item the baseline passed that the candidate fails
                                                      -> CRITICAL_FAILURE
                    observed rate > r_max             -> THRESHOLD_BREACH
-                   Clopper-Pearson one-sided 95% upper bound > r_max
-                                                     -> INSUFFICIENT_EVIDENCE
+                   rate bound > r_max                -> INSUFFICIENT_EVIDENCE
+                 The row must declare independent_items: true (bound:
+                 Clopper-Pearson one-sided 95% upper) or max_cluster_size
+                 (bound: empirical Bernstein over clusters, every item
+                 labelled); neither -> INSUFFICIENT_EVIDENCE, reported after
+                 the new-failure and observed-rate checks.
                  The zero-new-failures rule assumes deterministic replay (or
                  a per-item majority over repeats): with independent single
                  stochastic runs, spurious flips will BLOCK.
@@ -499,14 +503,17 @@ def judge_paired(spec: dict, items: list[dict], cal: dict, *,
         jnote = reason
 
     clustered = any("cluster" in it for it, _, _ in pairs)
+    decl = None
     if "max_cluster_size" not in spec and spec.get("independent_items") is not True:
         # Round-5/6 reviews: the exact, binomial and critical bounds assume
         # independent items; clustered losses passed 6-33% when assumed.
-        return V(tier_status(blocking), f"INSUFFICIENT_EVIDENCE: {name} must "
+        # Reported only after the checks that do not depend on it (a new
+        # critical failure or a clear regression must still be named).
+        decl = V(tier_status(blocking), f"INSUFFICIENT_EVIDENCE: {name} must "
                  "declare independent_items: true or max_cluster_size in the "
                  "reviewed registry — the paired bound depends on it",
                  "INSUFFICIENT_EVIDENCE", cand_mean, base_mean, margin)
-    if "max_cluster_size" in spec:
+    elif "max_cluster_size" in spec:
         # The run under test must not drop labels and be judged as independent.
         unlabelled = [it["id"] for it, _, _ in pairs if "cluster" not in it]
         if unlabelled:
@@ -520,7 +527,7 @@ def judge_paired(spec: dict, items: list[dict], cal: dict, *,
                  cand_mean, base_mean, margin)
 
     if critical:
-        return _critical(spec, pairs, V, cand_mean, base_mean)
+        return _critical(spec, pairs, V, cand_mean, base_mean, decl)
 
     # EVAL-NC-001 round 3 (statistics B2/M2): the bound needs to know what
     # values are possible. Declared in the reviewed registry, never inferred
@@ -565,6 +572,8 @@ def judge_paired(spec: dict, items: list[dict], cal: dict, *,
         return V(tier_status(blocking), f"regression beyond margin: paired mean "
                  f"change {gain:+.4f} < -{margin:.4f} over {n} items", "REGRESSION",
                  cand_mean, base_mean, margin)
+    if decl is not None:
+        return decl
     if k < MIN_CLUSTERS:
         return V(tier_status(blocking), f"INSUFFICIENT_EVIDENCE: {k} independent "
                  f"clusters (< {MIN_CLUSTERS}) — add items", "INSUFFICIENT_EVIDENCE",
@@ -611,7 +620,7 @@ def judge_paired(spec: dict, items: list[dict], cal: dict, *,
              f"({meta}){jnote}", "OK", cand_mean, base_mean, margin, lb)
 
 
-def _critical(spec, pairs, V, cand_mean, base_mean) -> Verdict:
+def _critical(spec, pairs, V, cand_mean, base_mean, decl=None) -> Verdict:
     blocking = spec.get("blocking", "soft")
     r_max = float(spec["threshold"])
     for it, b, c in pairs:
@@ -631,6 +640,8 @@ def _critical(spec, pairs, V, cand_mean, base_mean) -> Verdict:
         return V(tier_status(blocking), f"threshold breach: critical failure rate "
                  f"{x}/{n} = {x / n:.4f} > {r_max}", "THRESHOLD_BREACH",
                  cand_mean, base_mean)
+    if decl is not None:
+        return decl
     msz = spec.get("max_cluster_size")
     if msz is not None:
         # Clustered critical items (round-6 review M2: an item-level bound
@@ -723,9 +734,9 @@ def decide_with_items(registry, candidate_scores, baseline, doc, *,
         if v.code == "DEFERRED_TO_ITEMS" and v.metric not in covered:
             extra.append(Verdict(v.metric, v.blocking, v.candidate, v.baseline_mean,
                                  v.threshold, v.band, tier_status(v.blocking),
-                                 "INSUFFICIENT_EVIDENCE: baseline runs show no "
-                                 "noise and no item carries this metric — item "
-                                 "sampling is unmeasured", "INSUFFICIENT_EVIDENCE",
+                                 "INSUFFICIENT_EVIDENCE: the aggregate rule "
+                                 "deferred to the item check, but no item carries "
+                                 "this metric — item sampling is unmeasured", "INSUFFICIENT_EVIDENCE",
                                  v.margin, None))
     verdicts = agg + pv + extra
     decision = "BLOCK" if any(v.status == "BLOCK" for v in verdicts) else "PROMOTE"
