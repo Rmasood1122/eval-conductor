@@ -19,7 +19,9 @@ Interpret the result for the user honestly:
   regression beyond the margin vs INSUFFICIENT_EVIDENCE vs non-finite score vs
   stale baseline). INSUFFICIENT_EVIDENCE means "not shown safe": the fix is
   more evidence (per-item results with `--items`, item counts with
-  `item_uncertainty: binomial`, more runs), never a wider band. LLM-judged
+  `item_uncertainty: binomial`, more runs) plus the registry declarations
+  the reason names (`independent_items` or `max_cluster_size`, `scale` or
+  `range`), never a wider band. LLM-judged
   rows need `--judge-calibration` (a reviewed human-label file). Then help
   diagnose the underlying change. NEVER "fix" a block by raising the
   threshold, widening the noise band, downgrading `hard` to `soft`, or

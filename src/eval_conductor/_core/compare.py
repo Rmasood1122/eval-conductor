@@ -245,7 +245,12 @@ def judge_metric(spec: dict, candidate: float, base: dict | None, *,
         return V("PASS", "ok", "OK", None, margin)
 
     var_item = 0.0
-    if spec.get("item_uncertainty") == "binomial" and spec.get("independent_items") is not True:
+    binomial = spec.get("item_uncertainty") == "binomial"
+    if binomial and paired_items and "max_cluster_size" in spec:
+        # Clustered row with per-item results: the paired cluster-aware check
+        # measures item sampling; the unclustered binomial variance must not.
+        binomial = False
+    elif binomial and spec.get("independent_items") is not True:
         # Agresti-Caffo assumes independent items; clustered losses (several
         # questions per document) ran 7.5-22.7% false PASS (round-5 review).
         return V(tier_status(blocking),
@@ -253,7 +258,7 @@ def judge_metric(spec: dict, candidate: float, base: dict | None, *,
                  "independent items — declare independent_items: true (reviewed) "
                  "or use --items with max_cluster_size",
                  "INSUFFICIENT_EVIDENCE", base_mean, margin)
-    if spec.get("item_uncertainty") == "binomial":
+    if binomial:
         if item_n is None:
             return V(tier_status(blocking),
                      f"INSUFFICIENT_EVIDENCE: {name}__n (items scored) missing — "

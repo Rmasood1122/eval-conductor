@@ -98,6 +98,11 @@ def explain_verdict(v: Verdict, spec: dict, has_baseline: bool) -> str:
             lines += [f"   how far: the smallest margin this evidence could certify is "
                       f"{_units(max(0.0, -v.lower_bound))}; the registry margin is "
                       f"{_units(v.margin)}."]
+        if "independent_items" in r or "max_cluster_size" in r or "scale: binary" in r:
+            lines += ["   fix: the registry row must declare how its items behave",
+                      "        (independent_items: true, or max_cluster_size with a cluster",
+                      "        label on every item; scale or range). That is a reviewed",
+                      "        registry change: declare what is true, not what passes."]
         lines += ["   fix: gather more evidence: more items or more runs (a wider baseline",
                   "        with more runs shrinks run noise; a larger item set shrinks",
                   "        item-sampling error). Widening ni_margin is a reviewed registry",

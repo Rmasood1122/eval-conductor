@@ -498,6 +498,27 @@ def judge_paired(spec: dict, items: list[dict], cal: dict, *,
             return V(status, reason, code, cand_mean, base_mean, margin)
         jnote = reason
 
+    clustered = any("cluster" in it for it, _, _ in pairs)
+    if "max_cluster_size" not in spec and spec.get("independent_items") is not True:
+        # Round-5/6 reviews: the exact, binomial and critical bounds assume
+        # independent items; clustered losses passed 6-33% when assumed.
+        return V(tier_status(blocking), f"INSUFFICIENT_EVIDENCE: {name} must "
+                 "declare independent_items: true or max_cluster_size in the "
+                 "reviewed registry — the paired bound depends on it",
+                 "INSUFFICIENT_EVIDENCE", cand_mean, base_mean, margin)
+    if "max_cluster_size" in spec:
+        # The run under test must not drop labels and be judged as independent.
+        unlabelled = [it["id"] for it, _, _ in pairs if "cluster" not in it]
+        if unlabelled:
+            return V("BLOCK", f"{name} declares max_cluster_size but item "
+                     f"{unlabelled[0]!r} has no cluster — fail closed",
+                     "INVALID_MEASUREMENT", cand_mean, base_mean, margin)
+    elif clustered:
+        return V(tier_status(blocking), f"INSUFFICIENT_EVIDENCE: items carry "
+                 f"clusters but {name} declares independent_items — declare "
+                 "max_cluster_size instead", "INSUFFICIENT_EVIDENCE",
+                 cand_mean, base_mean, margin)
+
     if critical:
         return _critical(spec, pairs, V, cand_mean, base_mean)
 
@@ -549,23 +570,6 @@ def judge_paired(spec: dict, items: list[dict], cal: dict, *,
                  f"clusters (< {MIN_CLUSTERS}) — add items", "INSUFFICIENT_EVIDENCE",
                  cand_mean, base_mean, margin)
 
-    clustered = any("cluster" in it for it, _, _ in pairs)
-    if "max_cluster_size" not in spec and spec.get("independent_items") is not True:
-        # Round-5 review M1: unlabelled clustered losses passed the exact
-        # bound 24-33% of the time. Independence is declared, not assumed.
-        return V(tier_status(blocking), f"INSUFFICIENT_EVIDENCE: {name} must "
-                 "declare independent_items: true or max_cluster_size in the "
-                 "reviewed registry — the paired bound depends on it",
-                 "INSUFFICIENT_EVIDENCE", cand_mean, base_mean, margin)
-    if "max_cluster_size" in spec:
-        # The registry says this metric is clustered; the run under test must
-        # not be able to drop the labels and be judged as independent items
-        # (round-4 reviews: 12-28% false PASS).
-        unlabelled = [it["id"] for it, _, _ in pairs if "cluster" not in it]
-        if unlabelled:
-            return V("BLOCK", f"{name} declares max_cluster_size but item "
-                     f"{unlabelled[0]!r} has no cluster — fail closed",
-                     "INVALID_MEASUREMENT", cand_mean, base_mean, margin)
     span = 1.0 if scale == "binary" else value_hi - value_lo
     if not clustered and scale == "binary":
         g = sum(1 for d in gains if d > 0)
@@ -626,6 +630,32 @@ def _critical(spec, pairs, V, cand_mean, base_mean) -> Verdict:
     if x / n > r_max:
         return V(tier_status(blocking), f"threshold breach: critical failure rate "
                  f"{x}/{n} = {x / n:.4f} > {r_max}", "THRESHOLD_BREACH",
+                 cand_mean, base_mean)
+    msz = spec.get("max_cluster_size")
+    if msz is not None:
+        # Clustered critical items (round-6 review M2: an item-level bound
+        # passed 6-32% of clustered failure rates up to 2 x r_max). Empirical
+        # Bernstein on the item-weighted failure rate, cluster size <= msz.
+        if isinstance(msz, bool) or not isinstance(msz, int) or msz < 1:
+            return V(tier_status(blocking), "INSUFFICIENT_EVIDENCE: max_cluster_size "
+                     "must be a whole number >= 1", "INSUFFICIENT_EVIDENCE",
+                     cand_mean, base_mean)
+        by: dict[str, list[float]] = {}
+        for it, _, c in pairs:
+            by.setdefault(it["cluster"], []).append(c)
+        if max(len(v) for v in by.values()) > msz:
+            return V("BLOCK", f"a cluster has more than max_cluster_size {msz} "
+                     "critical items — fail closed", "INVALID_MEASUREMENT",
+                     cand_mean, base_mean)
+        clusters = [(-sum(v), len(v)) for v in by.values()]
+        if len(clusters) < MIN_CLUSTERS or not eb_ratio_passes(
+                clusters, 1.0, r_max, size_bound=msz):
+            return V(tier_status(blocking), f"INSUFFICIENT_EVIDENCE: {x}/{n} critical "
+                     f"failures in {len(clusters)} clusters; cannot show the rate "
+                     f"<= r_max {r_max} (empirical Bernstein, cluster size <= {msz})",
+                     "INSUFFICIENT_EVIDENCE", cand_mean, base_mean)
+        return V("PASS", f"critical: {x}/{n} failures in {len(clusters)} clusters, "
+                 f"rate shown <= {r_max}, no new critical failures", "OK",
                  cand_mean, base_mean)
     up = clopper_pearson_upper(x, n)
     if up > r_max:

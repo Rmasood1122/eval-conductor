@@ -27,7 +27,8 @@ LAT = {"name": "lat", "direction": "lower_better", "threshold": 100.0,
        "blocking": "hard", "noise_band": 0.0, "ni_margin": 0.5, "range": [0, 200],
        "independent_items": True}
 CRIT = {"name": "harm", "direction": "lower_better", "threshold": 0.01,
-        "blocking": "hard", "noise_band": 0.0, "critical": True}
+        "blocking": "hard", "noise_band": 0.0, "critical": True,
+        "independent_items": True}
 JUDGE = {**ACC, "method": "llm_judge"}
 
 

@@ -24,6 +24,7 @@ confidence):
   a different hat; stop and say so.
 - After writing the baseline, run `/eval-gate` once against current main.
   Since 2.0.0 a row PROMOTEs only with item evidence (`--items`, or
-  `item_uncertainty: binomial` with `<metric>__n`) or a reviewed
+  `item_uncertainty: binomial` with `<metric>__n`), with the registry
+  declaring `independent_items: true` or `max_cluster_size`, or a reviewed
   `deterministic: true`; otherwise expect INSUFFICIENT_EVIDENCE and say which
   evidence is missing. Wider bands make the gate stricter, not looser.

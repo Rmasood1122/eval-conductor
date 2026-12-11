@@ -96,7 +96,10 @@ What this means for you:
   margin in independent simulation. Rows with no baseline keep
   1.x threshold-only behaviour. `/eval-prove` has no baseline comparison and
   is unaffected. **Expect your gate to go INSUFFICIENT_EVIDENCE on upgrade
-  until your eval emits per-item results or item counts.**
+  until your eval emits per-item results or item counts AND the registry
+  declares how the items behave** (`independent_items: true`, or
+  `max_cluster_size` with a cluster label on every item; `scale` or `range`
+  for `--items`).
 - **Hand-written or single-run baselines** (no `n_runs`, or `--allow-single`)
   now make every comparison INSUFFICIENT_EVIDENCE. Rebuild them with
   `/eval-baseline`. The baseline now records each metric's run count `n`.
@@ -117,7 +120,9 @@ What this means for you:
   decision, written down and reviewed. Diff-lint flags it as WEAKENING when
   it is wider than the old effective margin.
 - Add baseline runs.
-- Add items: `item_uncertainty: binomial` plus `<metric>__n`, or `--items`.
+- Add items: `item_uncertainty: binomial` plus `<metric>__n` and
+  `independent_items: true`, or `--items` with `scale`/`range` and
+  `independent_items: true` or `max_cluster_size`.
 - Pin `eval-conductor==1.4.4` until you decide. Pinning keeps the defect.
 
 **GitHub Action users:**
@@ -154,7 +159,15 @@ Per row:
   - Fewer than 30 clusters → INSUFFICIENT_EVIDENCE.
   - The row must declare `independent_items: true` or `max_cluster_size`
     (reviewed). Unlabelled clustered losses passed the exact bound 24-33% of
-    the time when independence was assumed.
+    the time when independence was assumed. Critical rows need the same
+    declaration; with `max_cluster_size` their failure-rate bound is the
+    empirical Bernstein bound over clusters (an item-level bound passed
+    6-32% of clustered failure rates up to 2 × r_max). It needs many
+    clusters: 1,723 documents of 10 to certify r_max 0.01 with zero
+    failures.
+  - A row that keeps `item_uncertainty: binomial` but declares
+    `max_cluster_size` is judged by the paired cluster-aware check under
+    `--items`.
   - Items with a `cluster` key need a reviewed `max_cluster_size`; a larger
     cluster is INVALID_MEASUREMENT. The observed largest cluster is not a
     bound: a rare all-loss cluster absent from the sample passed 34-99% of
@@ -190,6 +203,8 @@ Per row:
   stays `eval-receipt/v1`. Old and new receipts verify in one chain.
 - **Registry lint** validates the new fields:
   - `scale` (`binary`), `range` ([lo, hi], lo < hi, not both);
+  - `independent_items` (bool), `max_cluster_size` (whole number >= 1), not
+    both;
   - `deterministic` (bool); names ending in `__n` are reserved;
   - `ni_margin` (>= 0);
   - `item_uncertainty` (`binomial`);
@@ -203,7 +218,9 @@ Per row:
   - lowering `judge_kappa_min`;
   - moving `method` off `llm_judge`;
   - setting `deterministic: true`, narrowing `range`, changing `scale` or
-    `band_method`.
+    `band_method`;
+  - setting `independent_items: true`; adding, lowering or removing
+    `max_cluster_size`.
 - **Bad input exits 2** instead of crashing. This covers a huge integer
   score (including over 4,300 digits), deeply nested JSON, an items path
   that is a directory, a bad calibration file, and an items file in which

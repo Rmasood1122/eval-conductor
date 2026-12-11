@@ -25,7 +25,8 @@ CONT = {"name": "score", "direction": "higher_better", "threshold": 0.0,
         "blocking": "hard", "noise_band": 0.0, "ni_margin": 0.05, "range": [0, 1],
         "independent_items": True}
 HARM = {"name": "harm", "direction": "lower_better", "threshold": 0.05,
-        "blocking": "hard", "noise_band": 0.01, "critical": True}
+        "blocking": "hard", "noise_band": 0.01, "critical": True,
+        "independent_items": True}
 ALPHA_CAP = lambda reps: 0.05 + 2 * math.sqrt(0.05 * 0.95 / reps)  # noqa: E731
 
 
@@ -439,3 +440,56 @@ def test_lint_independent_items():
     assert lint_registry([{**row, "independent_items": True}]) == []
     assert lint_registry([{**row, "independent_items": "yes"}])
     assert lint_registry([{**row, "independent_items": True, "max_cluster_size": 5}])
+
+
+# ------------------------------------------------------ round 7 (e128c04) --
+def test_adding_max_cluster_size_is_weakening():
+    # max_cluster_size: 1 plus per-item labels asserts independence (14-33%
+    # false PASS on clustered losses); adding the key can unlock a PASS.
+    base = {"name": "m", "direction": "higher_better", "threshold": 0.5,
+            "noise_band": 0.0, "blocking": "hard"}
+    ch = [c for c in diff_rows(base, {**base, "max_cluster_size": 1})
+          if c.field == "max_cluster_size"]
+    assert ch and ch[0].kind == "WEAKENING"
+    ch = [c for c in diff_rows({**base, "max_cluster_size": 5},
+                               {**base, "max_cluster_size": 10})
+          if c.field == "max_cluster_size"]
+    assert ch and ch[0].kind == "STRENGTHENING"
+
+
+def test_critical_rows_must_declare_independence_or_clusters():
+    plain = {k: v for k, v in HARM.items() if k != "independent_items"}
+    v = judge_paired(plain, items([0] * 400, [0] * 400, "harm"), {})
+    assert v.code == "INSUFFICIENT_EVIDENCE" and "independent_items" in v.reason
+
+
+def test_clustered_critical_failures_cannot_pass_on_an_item_bound():
+    # Round-6 review M2: 300 documents x 10 items, whole documents fail with
+    # rate 0.015 > r_max 0.01, no new failures: an item-level bound passed 16%.
+    row = {**{k: v for k, v in HARM.items() if k != "independent_items"},
+           "threshold": 0.01, "max_cluster_size": 10}
+    rng, reps, passes = random.Random(31), 200, 0
+    for _ in range(reps):
+        vals, cl = [], []
+        for c in range(300):
+            bad = rng.random() < 0.015
+            vals += [1 if bad else 0] * 10
+            cl += [f"d{c}"] * 10
+        v = judge_paired(row, items(vals, vals, "harm", clusters=cl), {})
+        passes += v.status == "PASS"
+    assert passes / reps <= ALPHA_CAP(reps), passes / reps
+    # with independent items asserted and labels present, it is refused
+    v = judge_paired({**HARM, "threshold": 0.01},
+                     items([0] * 3000, [0] * 3000, "harm", clusters=cl), {})
+    assert v.code == "INSUFFICIENT_EVIDENCE" and "max_cluster_size" in v.reason
+
+
+def test_clustered_binomial_row_can_use_paired_clusters():
+    # Round-6 review m2: the documented migration (--items + max_cluster_size)
+    # must not stay blocked by the unclustered binomial rule.
+    from compare import judge_metric
+    row = {**{k: v for k, v in ACC.items() if k != "independent_items"},
+           "item_uncertainty": "binomial", "max_cluster_size": 10}
+    v = judge_metric(row, 0.9, {"mean": 0.9, "band_2sigma": 0.02, "n": 5},
+                     paired_items=True)
+    assert v.code == "DEFERRED_TO_ITEMS"
