@@ -71,7 +71,7 @@ ITEM_UNCERTAINTY_METHODS = frozenset({"binomial"})
 CODES = frozenset({"OK", "MONITOR_ONLY", "THRESHOLD_BREACH", "REGRESSION",
                    "INSUFFICIENT_EVIDENCE", "INVALID_MEASUREMENT",
                    "INVALID_BASELINE", "MISSING_METRIC", "CRITICAL_FAILURE",
-                   "JUDGE_INVALID"})
+                   "JUDGE_INVALID", "DEFERRED_TO_ITEMS"})
 REL_TOL = 1e-9
 _REL_TOL = REL_TOL  # backwards-compatible alias
 
@@ -200,8 +200,18 @@ def judge_metric(spec: dict, candidate: float, base: dict | None, *,
     base_mean = None
     centre_factor = 1.0
     if base is not None:
-        band = float(base.get("band_2sigma", 0.0))
-        if spec.get("band_method") == "mad" and "median" in base:
+        if "band_2sigma" not in base:
+            # EVAL-NC-001 round 3 (M2): a missing band is unknown noise, not
+            # zero noise. Treating it as 0 judged the row on its point estimate.
+            return V(tier_status(blocking), "invalid baseline (no band_2sigma: run "
+                     "noise unknown) — regenerate it with /eval-baseline, fail "
+                     "closed", "INVALID_BASELINE")
+        band = float(base["band_2sigma"])
+        if spec.get("band_method") == "mad" and "median" not in base:
+            return V(tier_status(blocking), "invalid baseline (band_method: mad "
+                     "but no median) — regenerate it, fail closed",
+                     "INVALID_BASELINE")
+        if spec.get("band_method") == "mad":
             # F-E2 robust centre. The scale stays sigma: a MAD scale collapses
             # to 0 on discrete pass rates (EVAL-NC-001 review M2).
             base_mean = float(base["median"])
@@ -278,14 +288,31 @@ def judge_metric(spec: dict, candidate: float, base: dict | None, *,
                  f"regression beyond margin: {candidate:.4f} vs baseline "
                  f"{base_mean:.4f}, change {gain:+.4f} < -{margin:.4f}",
                  "REGRESSION", base_mean, margin, lb)
+    det_note = ""
+    if band == 0.0 and var_item == 0.0:
+        # EVAL-NC-001 round 3 (statistics B1): identical runs measure no run
+        # noise, but the items are still a sample. Judging the point estimate
+        # passed ~50% of true regressions at the margin. Item-level evidence
+        # must decide, unless a reviewed registry row asserts determinism.
+        if paired_items:
+            return V("PASS", "run noise 0 — the paired item check decides",
+                     "DEFERRED_TO_ITEMS", base_mean, margin)
+        if spec.get("deterministic") is not True:
+            return V(tier_status(blocking),
+                     "INSUFFICIENT_EVIDENCE: baseline runs show no noise (band 0), "
+                     "so only item sampling is left and it is not measured — "
+                     "pass --items, set item_uncertainty: binomial with "
+                     f"{name}__n, or (reviewed) deterministic: true",
+                     "INSUFFICIENT_EVIDENCE", base_mean, margin)
+        det_note = " (deterministic: true — item sampling not counted)"
     if lb < -margin - tol:
         return V(tier_status(blocking),
                  f"INSUFFICIENT_EVIDENCE: change {gain:+.4f}, one-sided 95% lower "
                  f"bound {lb:+.4f} < -{margin:.4f} (se {se:.4f}, t {q:.3f}); cannot "
                  f"rule out a drop larger than the margin", "INSUFFICIENT_EVIDENCE",
                  base_mean, margin, lb)
-    return V("PASS", f"non-inferior: lower bound {lb:+.4f} >= -{margin:.4f}",
-             "OK", base_mean, margin, lb)
+    return V("PASS", f"non-inferior: lower bound {lb:+.4f} >= -{margin:.4f}"
+             f"{det_note}", "OK", base_mean, margin, lb)
 
 
 def decision_code(verdicts) -> str:

@@ -185,7 +185,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         raw = json.loads(cp.read_text())
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:  # JSONDecodeError, huge ints
         print(f"FAIL: candidate {cp} is not valid JSON ({exc}) — your eval run "
               f"must write a well-formed JSON file{_shape_hint(cp)}",
               file=sys.stderr)
@@ -201,7 +201,7 @@ def main(argv: list[str] | None = None) -> int:
     if bp.exists():
         try:
             baseline = json.loads(bp.read_text())
-        except json.JSONDecodeError as exc:
+        except (ValueError, RecursionError) as exc:
             print(f"FAIL: baseline {bp} is not valid JSON ({exc}) — regenerate it "
                   f"with the baseline runner", file=sys.stderr)
             return 2
@@ -239,12 +239,12 @@ def main(argv: list[str] | None = None) -> int:
             if stale_items:
                 print(f"\nDECISION: BLOCK — {stale_items}", file=sys.stderr)
                 return 1
-            if cal is not None:
-                if not isinstance(items_doc, dict):
-                    raise ValueError('items file must be {"items": [...]}')
-                items_doc = {**items_doc, "judge_calibration": {
-                    **cal, **(items_doc.get("judge_calibration") or {})}}
-            decision, verdicts = decide_with_items(registry, scores, baseline, items_doc)
+            if baseline is None:
+                print("WARNING: no baseline found — gating on thresholds and "
+                      "per-item checks only. Run /eval-baseline before trusting "
+                      "regression detection.")
+            decision, verdicts = decide_with_items(registry, scores, baseline,
+                                                   items_doc, judge_calibration=cal)
             print(f"PAIRED: aggregate rule AND per-item checks on {items_path}")
         else:
             if baseline is None:
@@ -255,7 +255,7 @@ def main(argv: list[str] | None = None) -> int:
     except json.JSONDecodeError as exc:
         print(f"FAIL: not valid JSON ({exc})", file=sys.stderr)
         return 2
-    except (OSError, ValueError, OverflowError, TypeError) as exc:
+    except (OSError, ValueError, OverflowError, TypeError, RecursionError) as exc:
         print(f"FAIL: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
 
@@ -276,12 +276,14 @@ def main(argv: list[str] | None = None) -> int:
           + (f"  ({len(warns)} soft warning(s) -> human review)" if warns else ""))
 
     _maybe_emit_receipt(args, decision, verdicts, rp, cp,
-                        bp if bp.exists() else None, raw, items_path)
+                        bp if bp.exists() else None, raw, items_path,
+                        Path(args.judge_calibration) if args.judge_calibration else None)
     return 0 if decision == "PROMOTE" else 1
 
 
 def _maybe_emit_receipt(args, decision, verdicts, registry_path, candidate_path,
-                        baseline_path, raw, items_path=None) -> None:
+                        baseline_path, raw, items_path=None,
+                        calibration_path=None) -> None:
     """Emit a tamper-evident receipt for this decision. Entirely best-effort:
     any failure here is swallowed so the gate's PROMOTE/BLOCK verdict and exit
     code are never affected."""
@@ -300,7 +302,8 @@ def _maybe_emit_receipt(args, decision, verdicts, registry_path, candidate_path,
         eval_receipt.emit(decision, verdicts, registry_path=registry_path,
                           candidate_path=candidate_path, baseline_path=baseline_path,
                           manifest=manifest, receipts_dir=receipts_dir, key=key,
-                          prereg=prereg, items_path=items_path)
+                          prereg=prereg, items_path=items_path,
+                          calibration_path=calibration_path)
     except Exception as exc:  # noqa: BLE001 - never let receipting break the gate
         print(f"RECEIPT: skipped ({type(exc).__name__}: {exc})", file=sys.stderr)
 

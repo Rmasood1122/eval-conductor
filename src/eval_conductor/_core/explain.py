@@ -128,10 +128,8 @@ def explain(registry: list[dict], scores: dict, baseline: dict | None,
     """(decision, text). Same decision the gate makes (with `items`: the
     aggregate rule AND the paired checks, exactly as promote.py --items)."""
     if items is not None:
-        if judge_calibration is not None and isinstance(items, dict):
-            items = {**items, "judge_calibration": {
-                **judge_calibration, **(items.get("judge_calibration") or {})}}
-        decision, verdicts = decide_with_items(registry, scores, baseline, items)
+        decision, verdicts = decide_with_items(registry, scores, baseline, items,
+                                               judge_calibration=judge_calibration)
     else:
         decision, verdicts = decide(registry, scores, baseline,
                                     judge_calibration=judge_calibration)
@@ -166,21 +164,29 @@ def main(argv: list[str] | None = None) -> int:
                     help="human labels for llm_judge rows (same file as the gate)")
     args = ap.parse_args(argv)
 
+    # Same checks, in the same order, with the same exit codes as promote.py:
+    # explain stands in for the gate in CI, so the two must never disagree.
     bp, cp, rp = Path(args.baseline), Path(args.candidate), Path(args.registry)
     if not cp.exists():
         print(missing_candidate_help(cp, rp), file=sys.stderr); return 2
-    baseline = json.loads(bp.read_text()) if bp.exists() else None
-    raw = json.loads(cp.read_text())
+    try:
+        raw = json.loads(cp.read_text())
+    except (ValueError, RecursionError) as exc:
+        print(f"FAIL: candidate {cp} is not valid JSON ({exc})", file=sys.stderr)
+        return 2
     try:
         scores = extract_scores(raw, args.candidate)
-        registry = load_registry(rp)
-    except FileNotFoundError:
-        print(f"FAIL: registry not found: {rp} — run /eval-init first",
-              file=sys.stderr); return 2
     except ValueError as exc:
         print(f"FAIL: {exc}", file=sys.stderr); return 2
+    baseline = None
+    if bp.exists():
+        try:
+            baseline = json.loads(bp.read_text())
+        except (ValueError, RecursionError) as exc:
+            print(f"FAIL: baseline {bp} is not valid JSON ({exc}) — regenerate it "
+                  "with the baseline runner", file=sys.stderr)
+            return 2
 
-    # same pre-checks as promote.py, explained
     stale = manifest_mismatch(raw, baseline)
     if stale:
         print("DECISION: BLOCK (before judging any metric)\n"
@@ -195,10 +201,19 @@ def main(argv: list[str] | None = None) -> int:
               "registry change was deliberate, it needs a justification "
               "(evals/registry_changes.yaml) and a re-run — not a bypass.")
         return 1
+    try:
+        registry = load_registry(rp)
+    except FileNotFoundError:
+        print(f"FAIL: registry not found: {rp} — run /eval-init first",
+              file=sys.stderr); return 2
+    except ValueError as exc:
+        print(f"FAIL: {exc}", file=sys.stderr); return 2
 
     try:
         cal = (json.loads(Path(args.judge_calibration).read_text())
                if args.judge_calibration else None)
+        if cal is not None and not isinstance(cal, dict):
+            raise ValueError("judge calibration must be a JSON object keyed by metric")
         items = json.loads(Path(args.items).read_text()) if args.items else None
         if items is not None:
             stale_items = items_manifest_mismatch(raw, items)
@@ -206,7 +221,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"DECISION: BLOCK (before judging any metric)\n   {stale_items}")
                 return 1
         decision, text = explain(registry, scores, baseline, items, cal)
-    except (OSError, json.JSONDecodeError, ValueError, OverflowError, TypeError) as exc:
+    except (OSError, ValueError, OverflowError, TypeError, RecursionError) as exc:
         print(f"FAIL: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
     print(text)

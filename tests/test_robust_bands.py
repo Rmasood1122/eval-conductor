@@ -56,11 +56,13 @@ def test_outlier_hides_regression_under_sigma_but_not_mad():
     assert v_mad.baseline_mean == b["median"]
 
 
-def test_mad_falls_back_to_sigma_on_old_baseline():
+def test_mad_on_old_baseline_without_median_is_refused():
+    # 1.x silently fell back to the mean. Round-2 review: the reviewed row asks
+    # for a median centre, so a baseline without one is regenerated, not guessed.
     old = {"mean": 0.95, "band_2sigma": 0.02}   # pre-F-E2 baseline shape
     v = judge_metric({**GOOD, "name": "acc", "band_method": "mad", "ni_margin": 0.1},
                      0.95, old, n_runs=10)
-    assert v.status == "PASS" and v.baseline_mean == 0.95 and v.band == 0.02
+    assert v.status == "BLOCK" and v.code == "INVALID_BASELINE"
 
 
 def test_lint_accepts_band_method_and_rejects_unknown():

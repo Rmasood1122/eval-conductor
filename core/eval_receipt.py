@@ -175,7 +175,8 @@ def _commit_info() -> dict | None:
 
 def build_receipt(decision, verdicts, *, registry_path, candidate_path,
                   baseline_path=None, manifest=None, repo=None, prev=GENESIS,
-                  key=None, prereg=None, items_path=None) -> dict:
+                  key=None, prereg=None, items_path=None,
+                  calibration_path=None) -> dict:
     now = datetime.now(timezone.utc)
     body = {
         "schema_version": SCHEMA,
@@ -209,6 +210,10 @@ def build_receipt(decision, verdicts, *, registry_path, candidate_path,
     if items_path is not None:
         body["inputs"]["items_path"] = str(items_path)
         body["inputs"]["items_sha256"] = _sha256_file(items_path)
+    if calibration_path is not None:
+        # The human labels decide whether llm_judge rows may gate at all.
+        body["inputs"]["judge_calibration_path"] = str(calibration_path)
+        body["inputs"]["judge_calibration_sha256"] = _sha256_file(calibration_path)
     body["receipt_hash"] = hashlib.sha256(canonical_bytes(body)).hexdigest()
     if key is not None:
         body["signature"] = _sign(key, body["receipt_hash"])
@@ -217,7 +222,8 @@ def build_receipt(decision, verdicts, *, registry_path, candidate_path,
 
 def emit(decision, verdicts, *, registry_path, candidate_path,
          baseline_path=None, manifest=None, receipts_dir, key,
-         prereg=None, items_path=None) -> Path | None:
+         prereg=None, items_path=None,
+         calibration_path=None) -> Path | None:
     """Append a signed (or unsigned, if key is None) receipt for one decision.
 
     Best-effort: on ANY failure it warns to stderr and returns None, never
@@ -230,7 +236,8 @@ def emit(decision, verdicts, *, registry_path, candidate_path,
             decision, verdicts, registry_path=registry_path,
             candidate_path=candidate_path, baseline_path=baseline_path,
             manifest=manifest, repo=Path.cwd().name, prev=prev, key=key,
-            prereg=prereg, items_path=items_path)
+            prereg=prereg, items_path=items_path,
+            calibration_path=calibration_path)
         out = receipts_dir / receipt["root_date"] / f"{receipt['receipt_id']}.json"
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(receipt, indent=2) + "\n")

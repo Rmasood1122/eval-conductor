@@ -66,7 +66,10 @@ def test_f1_noise_no_longer_loosens_the_gate():
     assert quiet.status == "BLOCK" and noisy.status == "BLOCK", (quiet, noisy)
 
 
-@pytest.mark.parametrize("spec", [ROW, NI, {**NI, "ni_margin": 0.2}, LAT])
+# deterministic: true so band 0 means "no noise" (round 3: without the flag a
+# zero band is INSUFFICIENT_EVIDENCE, see test_zero_band_needs_item_evidence).
+@pytest.mark.parametrize("spec", [{**r, "deterministic": True}
+                                  for r in (ROW, NI, {**NI, "ni_margin": 0.2}, LAT)])
 def test_more_noise_never_turns_block_into_pass(spec):
     higher = spec["direction"] == "higher_better"
     for cand in ([0.80, 0.84, 0.88, 0.90, 0.92] if higher else [0.9, 1.0, 1.1, 1.25]):
@@ -218,7 +221,8 @@ def test_no_margin_no_baseline_keeps_threshold_only_bootstrap():
 @pytest.mark.parametrize("base_mean,cand", [(0.90, 0.85), (0.95, 0.90), (0.30, 0.25),
                                             (0.70, 0.65)])
 def test_drop_exactly_at_margin_is_tolerated_deterministically(base_mean, cand):
-    v = judge_metric({**NI, "threshold": 0.0}, cand, entry(base_mean, 0.0), n_runs=5)
+    v = judge_metric({**NI, "threshold": 0.0, "deterministic": True}, cand,
+                     entry(base_mean, 0.0), n_runs=5)
     assert v.status == "PASS", v
 
 
@@ -227,8 +231,32 @@ def test_drop_just_beyond_margin_blocks():
     assert v.status == "BLOCK" and v.code == "REGRESSION"
 
 
+def test_zero_band_needs_item_evidence():
+    # Round-2 statistical review B1: the CHANGELOG's own F3 example (3
+    # identical runs at 0.90, candidate 0.86, margin 0.05) PROMOTEd; ~50%
+    # false PASS at the margin under deterministic replay.
+    f3 = {"n_runs": 3, "metrics": {"pass_rate": entry(0.90, 0.0, n=3)}}
+    d, (v,) = decide([{**NI, "threshold": 0.0}], {"pass_rate": 0.86}, f3)
+    assert d == "BLOCK" and v.code == "INSUFFICIENT_EVIDENCE" and "--items" in v.reason
+    # a clear regression is still called a regression, not "insufficient"
+    d, (v,) = decide([{**NI, "threshold": 0.0}], {"pass_rate": 0.80}, f3)
+    assert v.code == "REGRESSION"
+    # only a reviewed registry flag restores point-estimate judging
+    d, (v,) = decide([{**NI, "threshold": 0.0, "deterministic": True}],
+                     {"pass_rate": 0.86}, f3)
+    assert d == "PROMOTE" and "deterministic" in v.reason
+
+
+def test_baseline_entry_without_band_is_invalid():
+    # Round-2 engineering review M2: a missing band was read as 0 (noise-free).
+    d, (v,) = decide([NI], {"pass_rate": 0.86},
+                     {"n_runs": 10, "metrics": {"pass_rate": {"mean": 0.9}}})
+    assert d == "BLOCK" and v.code == "INVALID_BASELINE"
+
+
 def test_lower_better_boundary_and_regression():
-    assert judge_metric(LAT, 1.2, entry(1.0, 0.0), n_runs=5).status == "PASS"
+    assert judge_metric({**LAT, "deterministic": True}, 1.2, entry(1.0, 0.0),
+                        n_runs=5).status == "PASS"
     v = judge_metric(LAT, 1.25, entry(1.0, 0.0), n_runs=5)
     assert v.status == "BLOCK" and v.code == "REGRESSION"
     v = judge_metric(LAT, 1.05, entry(1.0, 0.3), n_runs=5)
@@ -346,7 +374,7 @@ def _cal(n, agree):
 
 
 def test_uncalibrated_llm_judge_row_cannot_gate_in_aggregate_mode():
-    row = {**NI, "method": "llm_judge"}
+    row = {**NI, "method": "llm_judge", "deterministic": True}
     d, v = decide([row], {"pass_rate": 0.95}, baseline(0.95))
     assert d == "BLOCK" and v[0].code == "INSUFFICIENT_EVIDENCE"
     d, v = decide([row], {"pass_rate": 0.95}, baseline(0.95),

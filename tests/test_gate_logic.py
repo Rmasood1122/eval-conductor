@@ -31,8 +31,14 @@ def test_soft_breach_warns():
 
 
 def test_within_band_passes():
-    # deterministic metric: a 1-point drop inside the 2-point margin passes
-    assert judge_metric(HARD, 0.94, base(0.95, band=0.0)).status == "PASS"
+    # A 1-point drop inside the 2-point margin passes on a zero band only when
+    # the reviewed registry asserts determinism (EVAL-NC-001 round 3: a zero
+    # band alone left item sampling unmeasured and PROMOTEd ~50% of true
+    # regressions). Without the flag it is INSUFFICIENT_EVIDENCE.
+    assert judge_metric({**HARD, "deterministic": True}, 0.94,
+                        base(0.95, band=0.0)).status == "PASS"
+    v = judge_metric(HARD, 0.94, base(0.95, band=0.0))
+    assert v.status == "BLOCK" and v.code == "INSUFFICIENT_EVIDENCE"
 
 
 def test_within_band_but_noisy_is_insufficient_evidence():
@@ -48,7 +54,8 @@ def test_regression_beyond_band_blocks():
 
 def test_lower_better_all_branches():
     assert judge_metric(LOWER, 2.5, base(1.5, 0.1)).status == "BLOCK"   # breach above
-    assert judge_metric(LOWER, 1.55, base(1.5, 0.0)).status == "PASS"   # in margin
+    assert judge_metric({**LOWER, "deterministic": True}, 1.55,
+                        base(1.5, 0.0)).status == "PASS"                # in margin
     assert judge_metric(LOWER, 1.55, base(1.5, 0.1)).code == "INSUFFICIENT_EVIDENCE"
     assert judge_metric(LOWER, 1.9, base(1.5, 0.1)).status == "BLOCK"   # regression
 

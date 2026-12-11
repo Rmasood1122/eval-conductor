@@ -8,7 +8,8 @@ from compare import decide        # noqa: E402
 from explain import explain       # noqa: E402
 
 HARD = {"name": "acc", "direction": "higher_better", "threshold": 0.9,
-        "blocking": "hard", "noise_band": 0.02, "detects": ["FM-Q"]}
+        "blocking": "hard", "noise_band": 0.02, "detects": ["FM-Q"],
+        "deterministic": True}  # band-0 baseline below (EVAL-NC-001 round 3)
 SOFT = {**HARD, "name": "lat", "direction": "lower_better", "threshold": 2.0,
         "blocking": "soft", "noise_band": 0.1}
 BASE = {"n_runs": 10, "metrics": {"acc": {"mean": 0.95, "band_2sigma": 0.0},

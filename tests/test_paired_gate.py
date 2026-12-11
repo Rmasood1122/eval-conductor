@@ -21,9 +21,9 @@ from paired import (MIN_CLUSTERS, _binom_cdf, clopper_pearson_upper,  # noqa: E4
 
 FAST = {"n_boot": 400, "seed": 7}
 ACC = {"name": "acc", "direction": "higher_better", "threshold": 0.0,
-       "blocking": "hard", "noise_band": 0.0, "ni_margin": 0.05}
+       "blocking": "hard", "noise_band": 0.0, "ni_margin": 0.05, "scale": "binary"}
 LAT = {"name": "lat", "direction": "lower_better", "threshold": 100.0,
-       "blocking": "hard", "noise_band": 0.0, "ni_margin": 0.5}
+       "blocking": "hard", "noise_band": 0.0, "ni_margin": 0.5, "range": [0, 200]}
 CRIT = {"name": "harm", "direction": "lower_better", "threshold": 0.01,
         "blocking": "hard", "noise_band": 0.0, "critical": True}
 JUDGE = {**ACC, "method": "llm_judge"}
@@ -109,15 +109,21 @@ def test_correlated_clusters_cannot_pass_as_independent_items():
 
 def test_lower_better_paired():
     rng = random.Random(4)
-    base = [10.0 + rng.gauss(0, 0.1) for _ in range(60)]
-    assert judge(LAT, items(base, [b + 0.2 + rng.gauss(0, 0.05) for b in base], "lat")).status == "PASS"
-    assert judge(LAT, items(base, [b + 1.0 for b in base], "lat")).code == "REGRESSION"
+    lat = {**LAT, "range": [9, 12]}
+    base = [10.0 + rng.gauss(0, 0.1) for _ in range(600)]
+    assert judge(lat, items(base, [b + 0.2 + rng.gauss(0, 0.05) for b in base], "lat")).status == "PASS"
+    assert judge(lat, items(base, [b + 1.0 for b in base], "lat")).code == "REGRESSION"
 
 
-def test_degenerate_continuous_bootstrap_is_insufficient():
-    # every item moved by exactly the same amount: variability unestimable
-    v = judge(LAT, items([10.0] * 60, [10.2] * 60, "lat"))
-    assert v.code == "INSUFFICIENT_EVIDENCE" and "same mean change" in v.reason
+def test_identical_continuous_shift_within_margin_can_pass():
+    # Round-2 review M3: a constant shift used to be "degenerate" and could
+    # never pass. The empirical Bernstein bound needs no variance estimate.
+    lat = {**LAT, "range": [9, 12]}
+    assert judge(lat, items([10.0] * 600, [10.2] * 600, "lat")).status == "PASS"
+    assert judge(lat, items([10.0] * 600, [10.0] * 600, "lat")).status == "PASS"
+    # ...but not on too few items for the declared range
+    v = judge(lat, items([10.0] * 60, [10.2] * 60, "lat"))
+    assert v.code == "INSUFFICIENT_EVIDENCE" and "empirical Bernstein" in v.reason
 
 
 def test_threshold_still_applies_to_the_item_mean():
@@ -364,9 +370,11 @@ def test_items_can_only_add_blocks():
     # baseline arm matched a bad candidate turned an aggregate BLOCK into a
     # PROMOTE. Now both must pass.
     base = {"n_runs": 5, "metrics": {"acc": {"mean": 0.9, "band_2sigma": 0.0}}}
-    its = items([0.6] * 100, [0.6] * 100)
+    its = items([0] * 40 + [1] * 60, [0] * 40 + [1] * 60)
     d, vs = decide_with_items([ACC], {"acc": 0.6}, base, doc(its), **FAST)
     assert d == "BLOCK" and any(v.code == "REGRESSION" for v in vs)
+    # and the forged baseline arm itself is refused (round-2 review M1)
+    assert any(v.code == "INVALID_BASELINE" for v in vs)
     d, vs = decide_with_items([ACC], {}, base, doc(items([1] * 300, [1] * 300)), **FAST)
     assert d == "BLOCK" and any(v.code == "MISSING_METRIC" for v in vs)
 
@@ -445,7 +453,8 @@ def test_simulation_clustered_rare_losses_stay_at_or_below_alpha():
 # ------------------------------------------------------------------- CLI ---
 REG_ROW = {"name": "acc", "level": "L1", "pillar": "quality", "method": "programmatic",
            "detects": ["regression"], "direction": "higher_better", "threshold": 0.5,
-           "noise_band": 0.0, "blocking": "hard", "online": False, "ni_margin": 0.05}
+           "noise_band": 0.0, "blocking": "hard", "online": False, "ni_margin": 0.05,
+           "scale": "binary"}
 
 
 BASE_JSON = {"n_runs": 5, "metrics": {"acc": {"n": 5, "mean": 1.0, "band_2sigma": 0.0}}}
@@ -477,7 +486,8 @@ def test_cli_paired_promote_insufficient_and_bad_input(tmp_path):
 
 def test_cli_items_cannot_rescue_a_blocked_candidate(tmp_path):
     # the engineering reviewer's repro: candidate 0.6 vs baseline 1.0
-    r = _cli(tmp_path, items([0.6] * 200, [0.6] * 200), score=0.6)
+    its = items([0] * 80 + [1] * 120, [0] * 80 + [1] * 120)
+    r = _cli(tmp_path, its, score=0.6)
     assert r.returncode == 1 and "regression beyond margin" in r.stdout, r.stdout
 
 
@@ -512,4 +522,5 @@ def test_cli_paired_receipt_hashes_the_items_file(tmp_path):
                        cwd=tmp_path, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     rec = json.loads(next((tmp_path / "evals/receipts").rglob("*.json")).read_text())
-    assert rec["inputs"]["items_sha256"] and rec["verdicts"][0]["code"] == "OK"
+    codes = [v["code"] for v in rec["verdicts"]]
+    assert rec["inputs"]["items_sha256"] and codes == ["DEFERRED_TO_ITEMS", "OK"]

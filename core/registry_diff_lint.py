@@ -41,6 +41,10 @@ What "weakening" means, per field (direction-aware):
   critical   true -> false                                 -> WEAKENING
   judge_kappa_min  lowered (absent counts as 0.6)          -> WEAKENING
   method     llm_judge -> anything else (drops judge validity) -> WEAKENING
+  deterministic  set true (item sampling no longer required)  -> WEAKENING
+  range      narrowed (tighter paired bound)               -> WEAKENING
+  scale      any change (changes the paired method)        -> WEAKENING
+  band_method any change (moves the baseline centre)       -> WEAKENING
   online     true -> false (gate stops running in prod)    -> WEAKENING
   removed    a metric row deleted                          -> WEAKENING
   added      a new metric row                              -> NEUTRAL (safe)
@@ -197,6 +201,35 @@ def diff_rows(old_row: dict, new_row: dict) -> list[Change]:
         changes.append(Change(name, "method", om_, nm_, "WEAKENING",
                               f"method {om_!r} -> {nm_!r} — the judge-validity "
                               "check no longer applies"))
+
+    # deterministic: asserting determinism lets a zero band decide on the
+    # point estimate (EVAL-NC-001 round 3)
+    od_, nd_ = old_row.get("deterministic") is True, new_row.get("deterministic") is True
+    if od_ != nd_:
+        changes.append(Change(name, "deterministic", od_, nd_,
+                              "WEAKENING" if nd_ else "STRENGTHENING",
+                              f"deterministic {od_} -> {nd_}"))
+
+    # range: a narrower declared range tightens the paired bound
+    orr, nrr = old_row.get("range"), new_row.get("range")
+    if orr != nrr:
+        def _span(r):
+            try:
+                return float(r[1]) - float(r[0])
+            except (TypeError, ValueError, IndexError):
+                return None
+        os_, ns_ = _span(orr), _span(nrr)
+        weaker = nrr is not None and (os_ is None or ns_ is None or ns_ < os_)
+        changes.append(Change(name, "range", orr, nrr,
+                              "WEAKENING" if weaker else "STRENGTHENING",
+                              f"range {orr!r} -> {nrr!r}"))
+
+    for key, why in (("scale", "changes the paired bound"),
+                     ("band_method", "moves the baseline centre")):
+        if old_row.get(key) != new_row.get(key):
+            changes.append(Change(name, key, old_row.get(key), new_row.get(key),
+                                  "WEAKENING", f"{key} {old_row.get(key)!r} -> "
+                                  f"{new_row.get(key)!r} — {why}"))
 
     # judge_kappa_min: a lower bar accepts a less reliable judge
     ok_, nk = _num(old_row.get("judge_kappa_min")), _num(new_row.get("judge_kappa_min"))

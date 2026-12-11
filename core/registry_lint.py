@@ -41,7 +41,7 @@ PILLARS = {"quality", "safety", "ops"}
 REQUIRED_KEYS = {"name", "level", "pillar", "method", "detects",
                  "direction", "threshold", "noise_band", "blocking", "online"}
 OPTIONAL_KEYS = {"judge_prompt", "band_method", "ni_margin", "item_uncertainty",
-                 "critical", "judge_kappa_min"}
+                 "critical", "judge_kappa_min", "scale", "range", "deterministic"}
 ALLOWED_KEYS = REQUIRED_KEYS | OPTIONAL_KEYS
 BAND_METHODS = {"sigma", "mad"}
 ITEM_UNCERTAINTY = {"binomial"}
@@ -134,6 +134,23 @@ def lint_registry(rows: object) -> list[str]:
                 errors.append(f"{where}: judge_kappa_min only allowed on llm_judge rows")
             if not _is_number(kmin) or not math.isfinite(kmin) or not 0 < kmin <= 1:
                 errors.append(f"{where}: judge_kappa_min must be in (0, 1], got {kmin!r}")
+        if isinstance(name, str) and name.endswith("__n"):
+            errors.append(f"{where}: names ending in __n are reserved for item "
+                          "counts (item_uncertainty: binomial)")
+        if "scale" in row and row["scale"] != "binary":
+            errors.append(f"{where}: scale={row['scale']!r} not in ['binary'] "
+                          "(declare range: [lo, hi] for other scores)")
+        if "range" in row:
+            r = row["range"]
+            if (not isinstance(r, list) or len(r) != 2
+                    or not all(_is_number(x) and math.isfinite(x) for x in r)
+                    or not r[0] < r[1]):
+                errors.append(f"{where}: range must be [lo, hi] finite numbers "
+                              f"with lo < hi, got {r!r}")
+            elif row.get("scale") == "binary":
+                errors.append(f"{where}: set scale: binary or range, not both")
+        if "deterministic" in row and not isinstance(row["deterministic"], bool):
+            errors.append(f"{where}: deterministic must be a bool")
         if "band_method" in row and row["band_method"] not in BAND_METHODS:
             errors.append(f"{where}: band_method={row['band_method']!r} not in "
                           f"{sorted(BAND_METHODS)}")

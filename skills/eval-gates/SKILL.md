@@ -56,9 +56,12 @@ One registry file is the single source of truth: name, direction
    stricter. PASS needs the one-sided 95% lower bound on the change to
    clear the margin; otherwise the verdict is INSUFFICIENT_EVIDENCE, which
    blocks a hard row. When per-item results exist, judge them paired
-   (`--items`): cluster bootstrap, zero new critical failures, and an LLM
+   (`--items`, with each row's `scale: binary` or `range` declared): exact
+   or distribution-free bounds, zero new critical failures, and an LLM
    judge only gates after Cohen's kappa (lower bound ≥ 0.60 on ≥ 50
-   human-labelled items).
+   human-labelled items, from a reviewed calibration file — never from the
+   run under test). Identical baseline runs (band 0) are not evidence of
+   zero uncertainty: the items were still a sample.
 6. **Baseline refreshed while red.** Rebuilding the baseline to make a
    failing candidate pass is threshold-editing in disguise.
 

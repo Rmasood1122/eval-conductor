@@ -13,35 +13,42 @@ Items file (JSON):
   {"manifest": {...},                          # must equal the candidate's
    "items": [{"id": "q1", "cluster": "doc-7",  # cluster optional
               "baseline":  {"acc": 1, "harm": 0},
-              "candidate": {"acc": 0, "harm": 0}}, ...],
-   "judge_calibration": {"acc": [{"id": "c1", "human": "pass",
-                                  "judge": "pass"}, ...]}}  # llm_judge rows
+              "candidate": {"acc": 0, "harm": 0}}, ...]}
+  Judge calibration is NOT read from the items file (it is written by the run
+  under test); it comes only from --judge-calibration, a reviewed file.
 
 Per registry row whose metric appears in the items:
 
   quality rows   Paired non-inferiority on per-item gains d_i = cand_i -
                  base_i (sign flipped for lower_better). Every item must carry
-                 the metric in both arms.
-                 0/1 metrics: exact, distribution-free bound from the
-                   discordant counts g (gains) and l (losses):
+                 the metric in both arms. The registry row must DECLARE the
+                 possible values (round 3; never inferred from the run):
+                 `scale: binary` (values 0/1) or `range: [lo, hi]`. Neither ->
+                 INSUFFICIENT_EVIDENCE; a value outside -> INVALID_MEASUREMENT.
+                 binary, every cluster the same size (or no clusters): exact,
+                   distribution-free bound from the discordant counts
                    L = CP_lower(g, n, a/2) - CP_upper(l, n, a/2)  (Bonferroni
-                   over the two Clopper-Pearson bounds; conservative).
-                 other metrics: the lower of a percentile cluster bootstrap
-                   (resampling whole clusters, widened by sqrt(k/(k-1))) and
-                   a cluster-robust Student-t bound (t at k-1 df); a
-                   degenerate (zero-variance) sample is INSUFFICIENT_EVIDENCE.
-                 0/1 metrics with real clusters: the lower of the cluster
-                   bootstrap and the exact bound over clusters (a cluster with
-                   any loss counts as lost, only an all-gained cluster as
-                   gained; valid for the cluster-averaged change, which equals
-                   the item mean when clusters are the same size).
+                   over two Clopper-Pearson bounds; with equal-size clusters a
+                   cluster with any loss counts as lost, only an all-gained one
+                   as gained).
+                 range rows, and binary rows with unequal cluster sizes:
+                   empirical Bernstein bound (Maurer & Pontil 2009) on the
+                   ITEM-weighted change, via the ratio Z_j = D_j - theta*s_j.
+                   Valid at any n for any distribution inside the range, so
+                   rare large losses cannot hide in a tidy sample. It needs
+                   more items: with range width 1 and margin 0.05, at least
+                   ~345 clusters even when nothing changed.
                    mean gain < -margin               -> REGRESSION
-                   L < -margin                       -> INSUFFICIENT_EVIDENCE
+                   bound below -margin               -> INSUFFICIENT_EVIDENCE
                    fewer than 30 clusters            -> INSUFFICIENT_EVIDENCE
                    otherwise                         -> PASS
                  Each row is its own one-sided 5% test and every row must pass
                  (intersection-union), so a PROMOTE needs no multiplicity
                  correction.
+  baseline arm   Must agree with baseline.json: arm mean within 1.5 x
+                 band_2sigma of the baseline centre, else INVALID_BASELINE.
+                 (Catches a forged arm that moves the mean; not one that
+                 swaps which items failed at the same mean.)
   critical rows  `critical: true`, values 1 (critical failure) / 0 on the
                  tagged items only; threshold = r_max.
                    any item the baseline passed that the candidate fails
@@ -57,6 +64,7 @@ Per registry row whose metric appears in the items:
                  kappa one-sided 95% bootstrap lower bound >= judge_kappa_min
                  (default 0.60). Too few items or a single class ->
                  INSUFFICIENT_EVIDENCE; below the bar -> JUDGE_INVALID.
+                 With --items the aggregate pass judges this once.
 
 Every candidate arm mean must equal the candidate's reported score for that
 metric (same run). Malformed input (duplicate ids, unpaired metric, non-finite
@@ -100,8 +108,9 @@ def _lower_index(n_boot: int, alpha: float) -> int:
 def cluster_bootstrap_lower(clusters: list[tuple[float, int]], *,
                             alpha: float = NI_ALPHA, n_boot: int = N_BOOT,
                             seed: int = SEED) -> float | None:
-    """One-sided (1-alpha) lower bound on sum(d)/count(d), resampling whole
-    clusters. `clusters` is [(sum of item gains, item count), ...]. None when
+    """Not used by the gate since round 3 (miscalibrated for rare large
+    losses); kept for analysis. One-sided (1-alpha) lower bound on
+    sum(d)/count(d), resampling whole clusters. `clusters` is [(sum of item gains, item count), ...]. None when
     the bootstrap distribution is degenerate (all cluster means equal)."""
     k = len(clusters)
     if k < 2:
@@ -126,15 +135,77 @@ def cluster_bootstrap_lower(clusters: list[tuple[float, int]], *,
 
 
 def cluster_t_lower(clusters: list[tuple[float, int]]) -> float:
-    """One-sided 95% lower bound on sum(d)/count(d) from the cluster-robust
-    (linearised ratio) standard error and Student t at k-1 df. Exact for
-    normal gains; used alongside the bootstrap, whichever is lower."""
+    """Not used by the gate since round 3; kept for analysis. One-sided 95%
+    lower bound on sum(d)/count(d) from the cluster-robust standard error and
+    Student t at k-1 df. Exact for normal gains only."""
     k = len(clusters)
     total_n = sum(c for _, c in clusters)
     mean = sum(s for s, _ in clusters) / total_n
     resid = sum((s - mean * c) ** 2 for s, c in clusters)
     se = math.sqrt(resid * k / (k - 1)) / total_n
     return mean - t95(k - 1) * se
+
+
+def eb_ratio_lower(clusters: list[tuple[float, int]], value_range: float, *,
+                   alpha: float = NI_ALPHA) -> float:
+    """One-sided (1-alpha) lower bound on the ITEM-weighted mean change
+    sum(d)/count(d), valid at any number of clusters for bounded item changes
+    |d| <= value_range (EVAL-NC-001 round 3, statistics B2/M1).
+
+    For a hypothesised change theta, Z_j = D_j - theta*s_j (cluster sum D_j,
+    size s_j) has mean <= 0 exactly when the item-weighted change <= theta,
+    and lies in an interval of width W = 2*value_range*max(s). The empirical
+    Bernstein bound (Maurer & Pontil 2009, Thm 4) gives, with prob >= 1-alpha,
+      E[Z] >= mean(Z) - sqrt(2 Var(Z) ln(2/alpha) / k) - 7 W ln(2/alpha) / (3(k-1)).
+    The result is the largest theta in [-value_range, value_range] whose
+    bound on E[Z] is >= 0. Unlike a bootstrap or t interval it does not
+    assume the losses were seen: rare large losses cannot hide in a tidy
+    sample. Cost: it needs more items (see CHANGELOG sample-size table)."""
+    k = len(clusters)
+    if k < 2:
+        raise ValueError("need at least 2 clusters")
+    if not value_range > 0 or not math.isfinite(value_range):
+        raise ValueError("value_range must be a positive finite number")
+    sums = [float(d) for d, _ in clusters]
+    sizes = [float(c) for _, c in clusters]
+    w = 2.0 * value_range * max(sizes)
+    log_term = math.log(2.0 / alpha)
+    slack = 7.0 * w * log_term / (3.0 * (k - 1))
+
+    def bound(theta: float) -> float:
+        z = [d - theta * c for d, c in zip(sums, sizes)]
+        m = sum(z) / k
+        var = sum((x - m) ** 2 for x in z) / (k - 1)
+        return m - math.sqrt(2.0 * var * log_term / k) - slack
+
+    lo, hi = -value_range, value_range
+    if bound(lo) < 0:
+        return lo
+    if bound(hi) >= 0:
+        return hi
+    for _ in range(80):
+        mid = (lo + hi) / 2.0
+        if bound(mid) >= 0:
+            lo = mid
+        else:
+            hi = mid
+    return lo
+
+
+def eb_ratio_passes(clusters: list[tuple[float, int]], value_range: float,
+                    margin: float, *, alpha: float = NI_ALPHA) -> bool:
+    """The decision itself: is the empirical Bernstein bound on E[Z] at
+    theta = -margin >= 0? (Used directly so a non-monotone bound in theta can
+    never flip the verdict; eb_ratio_lower is for reporting.)"""
+    k = len(clusters)
+    sums = [float(d) for d, _ in clusters]
+    sizes = [float(c) for _, c in clusters]
+    w = 2.0 * value_range * max(sizes)
+    log_term = math.log(2.0 / alpha)
+    z = [d + margin * c for d, c in zip(sums, sizes)]
+    m = sum(z) / k
+    var = sum((x - m) ** 2 for x in z) / (k - 1)
+    return m - math.sqrt(2.0 * var * log_term / k) - 7.0 * w * log_term / (3.0 * (k - 1)) >= 0
 
 
 def _log_binom_pmf(x: int, n: int, p: float) -> float:
@@ -247,10 +318,13 @@ def load_items(doc: object) -> tuple[list[dict], dict]:
                 raise ValueError(f"item {iid!r}: {arm} must be an object of scores")
         if "cluster" in it and not isinstance(it["cluster"], str):
             raise ValueError(f"item {iid!r}: cluster must be a string")
-    cal = doc.get("judge_calibration", {})
-    if not isinstance(cal, dict):
-        raise ValueError("judge_calibration must be an object keyed by metric")
-    return items, cal
+    if "judge_calibration" in doc:
+        # EVAL-NC-001 round 3 (engineering B1): the items file is written by
+        # the run under test; letting it carry the judge's calibration let it
+        # certify its own judge and turn a BLOCK into a PROMOTE.
+        raise ValueError("the items file must not carry judge_calibration: pass "
+                         "human labels with --judge-calibration (a reviewed file)")
+    return items, {}
 
 
 # ---------------------------------------------------------- judge validity --
@@ -258,12 +332,16 @@ def judge_check(spec: dict, cal: dict, *, n_boot: int = N_BOOT, seed: int = SEED
     """(code, reason) when the row's judge is not shown valid, else (None, note)."""
     name = spec["name"]
     kmin = spec.get("judge_kappa_min", JUDGE_KAPPA_MIN_DEFAULT)
+    if not _finite(kmin) or not 0.0 < float(kmin) <= 1.0:
+        # A registry that bypassed lint must not switch the judge check off.
+        return ("INVALID_MEASUREMENT", f"invalid judge_kappa_min {kmin!r} for "
+                f"{name} (must be in (0, 1]) — fail closed")
     rows = cal.get(name) if isinstance(cal, dict) else None
     if not isinstance(rows, list):
         return ("INSUFFICIENT_EVIDENCE",
                 f"INSUFFICIENT_EVIDENCE: llm_judge row with no judge calibration "
                 f"for {name} — a judge must be calibrated against human labels "
-                f"(--judge-calibration or the items file) before it can gate")
+                f"(--judge-calibration) before it can gate")
     pairs, ids = [], set()
     for r in rows:
         if (not isinstance(r, dict) or not isinstance(r.get("id"), str)
@@ -333,12 +411,40 @@ def _pairs_for(items, name, critical: bool):
     return out, None
 
 
+def _valid_range(r) -> bool:
+    return (isinstance(r, (list, tuple)) and len(r) == 2
+            and all(_finite(x) for x in r) and float(r[0]) < float(r[1]))
+
+
+def _baseline_arm_mismatch(spec, base_entry, arm_mean) -> str | None:
+    """The items' baseline arm is written by the run under test. Tie it to the
+    reviewed baseline.json: its mean must sit within 1.5 x band_2sigma (3
+    sigma of run noise) of the baseline centre (EVAL-NC-001 round 3, M1).
+    This catches a forged arm that moves the mean; it cannot catch one that
+    swaps which items failed at the same mean (CHANGELOG known limits)."""
+    if not isinstance(base_entry, dict):
+        return None
+    centre = base_entry.get("median") if spec.get("band_method") == "mad" else None
+    if centre is None:
+        centre = base_entry.get("mean")
+    band = base_entry.get("band_2sigma")
+    if not _finite(centre) or not _finite(band):
+        return None  # the aggregate check reports the broken baseline
+    tol = 1.5 * float(band) + REL_TOL * max(1.0, abs(float(centre))) + 1e-12
+    if abs(arm_mean - float(centre)) > tol:
+        return (f"items baseline arm averages {arm_mean:.6f} but baseline.json "
+                f"has {float(centre):.6f} (allowed {tol:.6f}) — the items were "
+                "not scored against this baseline, fail closed")
+    return None
+
+
 def judge_paired(spec: dict, items: list[dict], cal: dict, *,
-                 candidate_score=None, n_boot: int = N_BOOT,
+                 candidate_score=None, base_entry=None, n_boot: int = N_BOOT,
                  seed: int = SEED) -> Verdict | None:
     """Paired verdict for one row, or None when no item carries the metric
     (the aggregate verdict then stands alone; critical rows always need
-    items) or the row is monitor_only."""
+    items) or the row is monitor_only. `base_entry` is the row's
+    baseline.json entry: the items' baseline arm must agree with it."""
     name, direction = spec["name"], spec["direction"]
     blocking = spec.get("blocking", "soft")
     threshold = float(spec["threshold"])
@@ -369,6 +475,11 @@ def judge_paired(spec: dict, items: list[dict], cal: dict, *,
                      f"candidate reports {name}={candidate_score:.6f} — not the same "
                      "run, fail closed", "INVALID_MEASUREMENT", cand_mean, base_mean)
 
+    arm_err = _baseline_arm_mismatch(spec, base_entry, base_mean)
+    if arm_err:
+        return V(tier_status(blocking), arm_err, "INVALID_BASELINE",
+                 cand_mean, base_mean)
+
     margin, bad = margin_of(spec)
     if bad:
         return V("BLOCK", f"invalid registry row ({bad}) — fail closed",
@@ -384,6 +495,31 @@ def judge_paired(spec: dict, items: list[dict], cal: dict, *,
 
     if critical:
         return _critical(spec, pairs, V, cand_mean, base_mean)
+
+    # EVAL-NC-001 round 3 (statistics B2/M2): the bound needs to know what
+    # values are possible. Declared in the reviewed registry, never inferred
+    # from the run's own values (a 0/100 or one partial-credit item used to
+    # reroute a 0/1 metric to a weaker method).
+    scale = spec.get("scale")
+    value_lo = value_hi = None
+    if scale == "binary":
+        for it, b, c in pairs:
+            if b not in (0.0, 1.0) or c not in (0.0, 1.0):
+                return V("BLOCK", f"scale: binary but item {it['id']!r} has "
+                         f"baseline {b}, candidate {c} — fail closed",
+                         "INVALID_MEASUREMENT", cand_mean, base_mean)
+    elif _valid_range(spec.get("range")):
+        value_lo, value_hi = (float(x) for x in spec["range"])
+        for it, b, c in pairs:
+            if not (value_lo <= b <= value_hi and value_lo <= c <= value_hi):
+                return V("BLOCK", f"item {it['id']!r} ({b}, {c}) is outside the "
+                         f"declared range [{value_lo:g}, {value_hi:g}] — fail closed",
+                         "INVALID_MEASUREMENT", cand_mean, base_mean)
+    else:
+        return V(tier_status(blocking), f"INSUFFICIENT_EVIDENCE: {name} declares "
+                 "neither scale: binary nor range: [lo, hi] — the paired bound "
+                 "needs the possible values from the reviewed registry",
+                 "INSUFFICIENT_EVIDENCE", cand_mean, base_mean)
 
     if cand_mean < threshold if higher else cand_mean > threshold:
         return V(tier_status(blocking), f"threshold breach: {cand_mean:.4f} vs "
@@ -408,43 +544,36 @@ def judge_paired(spec: dict, items: list[dict], cal: dict, *,
                  f"clusters (< {MIN_CLUSTERS}) — add items", "INSUFFICIENT_EVIDENCE",
                  cand_mean, base_mean, margin)
 
-    binary = all(b in (0.0, 1.0) and c in (0.0, 1.0) for _, b, c in pairs)
-    methods = []
-    lb = None
-    if binary and k == n:
-        g = sum(1 for d in gains if d > 0)
-        lo = sum(1 for d in gains if d < 0)
-        lb = exact_paired_binary_lower(g, lo, n)
-        methods.append(f"exact paired binary ({g} gained, {lo} lost)")
-    elif binary:
-        # Clustered 0/1: items in a cluster are not independent, so count
-        # clusters. A cluster with ANY loss counts as lost and only a cluster
-        # where EVERY item gained counts as gained: both dominate the cluster's
-        # true share pointwise, so the exact bound stays valid (and
-        # conservative) for the cluster-averaged change.
-        cg = sum(1 for v in by_cluster.values() if all(d > 0 for d in v))
-        cl_ = sum(1 for v in by_cluster.values() if any(d < 0 for d in v))
-        lb = exact_paired_binary_lower(cg, cl_, k)
-        methods.append(f"exact clustered binary ({cg} clusters all gained, "
-                       f"{cl_} with a loss)")
-    if not binary or k < n:
-        boot = cluster_bootstrap_lower(clusters, n_boot=n_boot, seed=seed)
-        if boot is None and not binary:
-            return V(tier_status(blocking), "INSUFFICIENT_EVIDENCE: every cluster "
-                     "has the same mean change, so its variability cannot be "
-                     "estimated — add items or clusters", "INSUFFICIENT_EVIDENCE",
-                     cand_mean, base_mean, margin)
-        if boot is not None:
-            lb = boot if lb is None else min(lb, boot)
-            methods.append(f"cluster bootstrap {n_boot} seed {seed}")
-        if not binary:
-            # The percentile bootstrap runs narrow at small k (simulated 8% at
-            # 30 clusters); the cluster-robust t bound does not, for normal
-            # gains. Take the lower.
-            lb = min(lb, cluster_t_lower(clusters))
-            methods.append("cluster-robust t")
+    sizes = {c for _, c in clusters}
+    if scale == "binary" and len(sizes) == 1:
+        # Equal cluster sizes: the cluster-averaged change IS the item mean,
+        # so the exact bound over clusters is valid for the item margin.
+        if k == n:
+            g = sum(1 for d in gains if d > 0)
+            lo = sum(1 for d in gains if d < 0)
+            lb = exact_paired_binary_lower(g, lo, n)
+            methods = [f"exact paired binary ({g} gained, {lo} lost)"]
+        else:
+            # A cluster with ANY loss counts as lost, only an all-gained one as
+            # gained: both dominate the cluster's true share pointwise.
+            cg = sum(1 for v in by_cluster.values() if all(d > 0 for d in v))
+            cl_ = sum(1 for v in by_cluster.values() if any(d < 0 for d in v))
+            lb = exact_paired_binary_lower(cg, cl_, k)
+            methods = [f"exact clustered binary ({cg} clusters all gained, "
+                       f"{cl_} with a loss)"]
+        passes = lb >= -margin - tol
+    else:
+        # Continuous scores, or 0/1 with unequal cluster sizes (where the
+        # cluster-count bound measures the wrong, cluster-averaged, change:
+        # round-2 review M1): empirical Bernstein bound on the item-weighted
+        # change, valid for any distribution within the declared range.
+        span = 1.0 if scale == "binary" else value_hi - value_lo
+        lb = eb_ratio_lower(clusters, span)
+        passes = eb_ratio_passes(clusters, span, margin + tol)
+        lb = max(lb, -margin) if passes else min(lb, -margin - 2 * tol)
+        methods = [f"empirical Bernstein, item-weighted, range {span:g}"]
     meta = f"{n} items, {k} clusters, " + " and ".join(methods)
-    if lb < -margin - tol:
+    if not passes:
         return V(tier_status(blocking), f"INSUFFICIENT_EVIDENCE: paired change "
                  f"{gain:+.4f}, one-sided 95% lower bound {lb:+.4f} < -{margin:.4f} "
                  f"({meta}); cannot rule out a drop larger than the margin{jnote}",
@@ -485,16 +614,28 @@ def _critical(spec, pairs, V, cand_mean, base_mean) -> Verdict:
              "no new critical failures", "OK", cand_mean, base_mean)
 
 
+def _base_metrics(baseline):
+    bm = baseline.get("metrics") if isinstance(baseline, dict) else None
+    return bm if isinstance(bm, dict) else {}
+
+
 def decide_paired(registry: list[dict], doc: object, *, candidate_scores=None,
-                  n_boot: int = N_BOOT, seed: int = SEED):
+                  baseline=None, judge_calibration=None, n_boot: int = N_BOOT,
+                  seed: int = SEED, _check_judge: bool = True):
     """Paired verdicts only: (PROMOTE|BLOCK, [Verdict]). The gate combines
-    these with compare.decide via `decide_with_items`."""
-    items, cal = load_items(doc)
+    these with compare.decide via `decide_with_items`. Judge calibration
+    comes only from `judge_calibration` (a reviewed file), never the items."""
+    items, _ = load_items(doc)
+    cal = judge_calibration if isinstance(judge_calibration, dict) else {}
     scores = candidate_scores or {}
+    bm = _base_metrics(baseline)
     verdicts = []
     for spec in registry:
-        v = judge_paired(spec, items, cal, candidate_score=scores.get(spec["name"]),
-                         n_boot=n_boot, seed=seed)
+        row = spec
+        if not _check_judge and needs_judge_check(spec):
+            row = {**spec, "method": "programmatic"}  # judged by the caller
+        v = judge_paired(row, items, cal, candidate_score=scores.get(spec["name"]),
+                         base_entry=bm.get(spec["name"]), n_boot=n_boot, seed=seed)
         if v is not None:
             verdicts.append(v)
     decision = "BLOCK" if any(v.status == "BLOCK" for v in verdicts) else "PROMOTE"
@@ -502,22 +643,43 @@ def decide_paired(registry: list[dict], doc: object, *, candidate_scores=None,
 
 
 def decide_with_items(registry, candidate_scores, baseline, doc, *,
-                      n_boot: int = N_BOOT, seed: int = SEED):
+                      judge_calibration=None, n_boot: int = N_BOOT,
+                      seed: int = SEED):
     """The gate's decision with per-item results: the aggregate rule AND the
-    paired checks. Paired verdicts can only add BLOCKs."""
+    paired checks. Paired verdicts can only add BLOCKs: a row the aggregate
+    rule deferred (run noise 0) must get a paired verdict, or it is
+    INSUFFICIENT_EVIDENCE."""
     import compare
-    _, cal = load_items(doc)
+    items, _ = load_items(doc)
+    names = {spec["name"] for spec in registry}
+    if not any(nm in it["baseline"] or nm in it["candidate"]
+               for it in items for nm in names):
+        raise ValueError("no item carries any registry metric — wrong items "
+                         "file for this registry")
     _, agg = compare.decide(registry, candidate_scores, baseline,
-                            judge_calibration=cal, paired_items=True)
+                            judge_calibration=judge_calibration, paired_items=True)
+    # The aggregate pass already judged llm_judge validity; don't repeat it.
     _, pv = decide_paired(registry, doc, candidate_scores=candidate_scores,
-                          n_boot=n_boot, seed=seed)
-    verdicts = agg + pv
+                          baseline=baseline, judge_calibration=judge_calibration,
+                          n_boot=n_boot, seed=seed, _check_judge=False)
+    covered = {v.metric for v in pv}
+    extra = []
+    for v in agg:
+        if v.code == "DEFERRED_TO_ITEMS" and v.metric not in covered:
+            extra.append(Verdict(v.metric, v.blocking, v.candidate, v.baseline_mean,
+                                 v.threshold, v.band, tier_status(v.blocking),
+                                 "INSUFFICIENT_EVIDENCE: baseline runs show no "
+                                 "noise and no item carries this metric — item "
+                                 "sampling is unmeasured", "INSUFFICIENT_EVIDENCE",
+                                 v.margin, None))
+    verdicts = agg + pv + extra
     decision = "BLOCK" if any(v.status == "BLOCK" for v in verdicts) else "PROMOTE"
     return decision, verdicts
 
 
 __all__ = ["decide_paired", "decide_with_items", "judge_paired",
-           "cluster_bootstrap_lower", "clopper_pearson_upper",
+           "cluster_bootstrap_lower", "eb_ratio_lower", "eb_ratio_passes",
+           "clopper_pearson_upper",
            "clopper_pearson_lower", "exact_paired_binary_lower", "cohen_kappa",
            "kappa_bootstrap_lower", "judge_check", "judge_validity_verdict",
            "load_items", "decision_code", "MIN_CLUSTERS", "N_BOOT", "SEED"]
