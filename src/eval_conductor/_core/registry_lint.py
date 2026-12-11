@@ -118,6 +118,9 @@ def lint_registry(rows: object) -> list[str]:
             if not isinstance(row["critical"], bool):
                 errors.append(f"{where}: critical must be a bool")
             elif row["critical"]:
+                if row.get("blocking") != "hard":
+                    errors.append(f"{where}: a critical row must be blocking: hard "
+                                  f"— one new critical failure has to block")
                 if row.get("direction") != "lower_better":
                     errors.append(f"{where}: a critical row counts failures, so its "
                                   f"direction must be lower_better")

@@ -91,10 +91,11 @@ placeholder evidence three times (preserved in the committed ledger) and found t
   when the one-sided 95% lower bound on its change clears the reviewed margin
   (`ni_margin`, else `noise_band`). Measured noise and item-sampling error can only
   make the gate stricter; when the data can't rule out a drop bigger than the margin
-  the verdict is `INSUFFICIENT_EVIDENCE` and the release blocks. With per-item
-  results, `--items` judges the release paired (cluster bootstrap), blocks on any new
-  critical failure, and refuses an LLM judge that isn't calibrated against human
-  labels (Cohen's kappa). See CHANGELOG 2.0.0 for what changed and how to migrate.
+  the verdict is `INSUFFICIENT_EVIDENCE` and the release blocks. An LLM-judged row
+  can't gate until its judge is calibrated against human labels (Cohen's kappa,
+  `--judge-calibration`). With per-item results, `--items` ADDS paired checks
+  (exact for 0/1 items), and blocks on any new critical failure; it can never
+  turn a BLOCK into a PROMOTE. See CHANGELOG 2.0.0 for what changed and how to migrate.
 - **Zero tests executed → 0.0, not 1.0** in the gate; and `/eval-prove` refuses
   it outright (CANNOT PROVE) — a run that measured nothing is never a green badge.
 
@@ -150,9 +151,9 @@ Honesty is the product, so here are the limits in plain sight:
   holder backdating the timestamp, which is why ordering rests on pushed history, not
   the clock.
 - A **PROMOTE** on a noisy or LLM-judged metric proves non-inferiority under the
-  gate's statistical model (normal approximation for run noise, Agresti-Caffo for
-  item counts, a percentile cluster bootstrap for paired items) at the margin your
-  registry sets. It does **not** prove the margin is the right one, that your items
+  gate's statistical model (Student t on run noise, Agresti-Caffo for item counts,
+  exact Clopper-Pearson bounds for paired 0/1 items, cluster bootstrap and
+  cluster-robust t for other paired items) at the margin your registry sets. It does **not** prove the margin is the right one, that your items
   represent production traffic, or that the producer of the scores was honest.
 - A **green `/eval-prove` badge** proves "not worse than before," not "good." The badge
   always shows the test count so it can't imply coverage it doesn't have.

@@ -28,8 +28,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from compare import Verdict, decide            # noqa: E402
-from paired import decide_paired               # noqa: E402
-from promote import (extract_scores, load_registry, manifest_mismatch,  # noqa: E402
+from paired import decide_with_items           # noqa: E402
+from promote import (extract_scores, load_registry, manifest_mismatch, items_manifest_mismatch,  # noqa: E402
                      missing_candidate_help, registry_hash_mismatch)
 
 THEATER = (
@@ -52,7 +52,7 @@ def explain_verdict(v: Verdict, spec: dict, has_baseline: bool) -> str:
     lines = [f"## {v.metric}  [{v.blocking}]  -> {v.status}",
              f"   measures: {spec.get('detects', ['?'])[0]} ({better}); "
              f"threshold {_units(v.threshold)}"]
-    r = v.reason
+    r = v.reason.removeprefix("paired: ")
 
     if r.startswith("metric missing"):
         lines += ["   what happened: the candidate run did not report this metric at all.",
@@ -123,13 +123,18 @@ def explain_verdict(v: Verdict, spec: dict, has_baseline: bool) -> str:
 
 
 def explain(registry: list[dict], scores: dict, baseline: dict | None,
-            items: object = None) -> tuple[str, str]:
-    """(decision, text). Same decision the gate makes (paired when `items`)."""
+            items: object = None, judge_calibration: dict | None = None
+            ) -> tuple[str, str]:
+    """(decision, text). Same decision the gate makes (with `items`: the
+    aggregate rule AND the paired checks, exactly as promote.py --items)."""
     if items is not None:
-        decision, verdicts = decide_paired(registry, items)
-        baseline = baseline or {"paired": True}  # a paired run always compares
+        if judge_calibration is not None and isinstance(items, dict):
+            items = {**items, "judge_calibration": {
+                **judge_calibration, **(items.get("judge_calibration") or {})}}
+        decision, verdicts = decide_with_items(registry, scores, baseline, items)
     else:
-        decision, verdicts = decide(registry, scores, baseline)
+        decision, verdicts = decide(registry, scores, baseline,
+                                    judge_calibration=judge_calibration)
     specs = {s["name"]: s for s in registry}
     out = [f"DECISION: {decision}"]
     bad = [v for v in verdicts if v.status != "PASS"]
@@ -157,6 +162,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--candidate", default="evals/candidate.json")
     ap.add_argument("--items", default=None,
                     help="per-item results (same file passed to the gate)")
+    ap.add_argument("--judge-calibration", default=None,
+                    help="human labels for llm_judge rows (same file as the gate)")
     args = ap.parse_args(argv)
 
     bp, cp, rp = Path(args.baseline), Path(args.candidate), Path(args.registry)
@@ -189,16 +196,19 @@ def main(argv: list[str] | None = None) -> int:
               "(evals/registry_changes.yaml) and a re-run — not a bypass.")
         return 1
 
-    items = None
-    if args.items:
-        try:
-            items = json.loads(Path(args.items).read_text())
-            decision, text = explain(registry, scores, baseline, items)
-        except (OSError, json.JSONDecodeError, ValueError) as exc:
-            print(f"FAIL: items file {args.items}: {exc}", file=sys.stderr)
-            return 2
-    else:
-        decision, text = explain(registry, scores, baseline)
+    try:
+        cal = (json.loads(Path(args.judge_calibration).read_text())
+               if args.judge_calibration else None)
+        items = json.loads(Path(args.items).read_text()) if args.items else None
+        if items is not None:
+            stale_items = items_manifest_mismatch(raw, items)
+            if stale_items:
+                print(f"DECISION: BLOCK (before judging any metric)\n   {stale_items}")
+                return 1
+        decision, text = explain(registry, scores, baseline, items, cal)
+    except (OSError, json.JSONDecodeError, ValueError, OverflowError, TypeError) as exc:
+        print(f"FAIL: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
     print(text)
     return 0 if decision == "PROMOTE" else 1
 

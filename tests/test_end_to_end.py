@@ -143,7 +143,7 @@ def test_baseline_runner_and_regression(repo):
     # a 3-run baseline with sigma 0.01) cannot be shown inside the 0.02 margin
     # from one candidate run: 2.0.0 BLOCKs it as INSUFFICIENT_EVIDENCE, where
     # 1.x PROMOTEd it (EVAL-NC-001). Far regression (above threshold) blocks.
-    write_candidate(repo, {**HEALTHY, "task_success_rate": 0.96})
+    write_candidate(repo, {**HEALTHY, "task_success_rate": 0.97})
     assert gate(repo).returncode == 0
     write_candidate(repo, {**HEALTHY, "task_success_rate": 0.945})
     r = gate(repo)

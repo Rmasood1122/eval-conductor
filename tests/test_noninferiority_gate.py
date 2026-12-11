@@ -27,7 +27,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "core"))
 
-from compare import (NI_Z, decide, decision_code, judge_metric)  # noqa: E402
+from compare import (NI_Z, decide, decision_code, judge_metric, t95)  # noqa: E402
 from explain import explain                                      # noqa: E402
 from registry_diff_lint import diff_registries, lint_diff        # noqa: E402
 from registry_lint import lint_registry                          # noqa: E402
@@ -163,7 +163,7 @@ def test_binomial_rejects_rate_inconsistent_with_item_count():
 
 def test_binomial_rejects_rate_outside_unit_interval():
     d, v = decide([{**BIN, "threshold": 0.0}], {"pass_rate": 3.0, "pass_rate__n": 1},
-                  baseline(0.9, 0.0))
+                  baseline(0.9, 0.0, pass_rate__n=entry(1.0)))
     assert d == "BLOCK" and v[0].code == "INVALID_MEASUREMENT"
 
 
@@ -239,7 +239,8 @@ def test_lower_better_boundary_and_regression():
 def test_lower_bound_uses_one_sided_95_and_both_noise_terms():
     v = judge_metric({**NI, "ni_margin": 1.0}, 0.90, entry(0.90, 0.04), n_runs=4)
     sigma = 0.02
-    want = -NI_Z * sigma * math.sqrt(1 + 1 / 4)
+    # sigma is estimated from 4 runs: Student t with 3 df, not z (review M1)
+    want = -t95(3) * sigma * math.sqrt(1 + 1 / 4)
     assert abs(v.lower_bound - want) < 1e-12
     assert abs(NI_Z - 1.6448536269514722) < 1e-15
 
@@ -260,7 +261,7 @@ def test_bad_n_runs_falls_back_to_the_conservative_one(bad):
 def test_decide_reads_n_runs_from_the_baseline():
     _, v = decide([{**NI, "ni_margin": 1.0}], {"pass_rate": 0.9},
                   baseline(0.9, 0.04, n_runs=4))
-    assert abs(v[0].lower_bound - (-NI_Z * 0.02 * math.sqrt(1.25))) < 1e-12
+    assert abs(v[0].lower_bound - (-t95(3) * 0.02 * math.sqrt(1.25))) < 1e-12
 
 
 @pytest.mark.parametrize("bad", [float("nan"), float("inf"), -0.01, "0.05", True])
@@ -269,11 +270,94 @@ def test_invalid_margin_in_registry_fails_closed_at_the_gate(bad):
     assert v.status == "BLOCK" and v.code == "INVALID_MEASUREMENT", v
 
 
-def test_mad_band_is_uncertainty_too():
+def test_mad_rows_use_the_median_centre_but_the_sigma_scale():
+    # Review M2: a MAD scale collapses to 0 on discrete pass rates, which would
+    # judge on the point estimate. The scale is sigma; the centre is the median
+    # with the median's pi/2 variance factor.
     spec = {**NI, "band_method": "mad"}
-    b = {"mean": 0.9, "band_2sigma": 0.0, "median": 0.9, "band_mad": 0.08}
+    b = {"mean": 0.85, "band_2sigma": 0.08, "median": 0.9, "band_mad": 0.0}
     v = judge_metric(spec, 0.89, b, n_runs=5)
+    assert v.code == "INSUFFICIENT_EVIDENCE" and v.baseline_mean == 0.9
+    v2 = judge_metric({**spec, "ni_margin": 1.0}, 0.9, b, n_runs=5)
+    want = -t95(4) * 0.04 * math.sqrt(1 + (math.pi / 2) / 5)
+    assert abs(v2.lower_bound - want) < 1e-12
+
+
+def test_t_quantile_table_and_expansion():
+    assert abs(t95(1) - 6.313752) < 1e-6 and abs(t95(30) - 1.697261) < 1e-6
+    assert abs(t95(31) - 1.695519) < 2e-4 and abs(t95(1000) - 1.646379) < 1e-5
+    assert all(t95(d) > t95(d + 1) > NI_Z for d in range(1, 200))
+    with pytest.raises(ValueError):
+        t95(0)
+
+
+@pytest.mark.parametrize("n_runs", [None, 1, 0, True, "5", 1.5])
+def test_noise_cannot_be_estimated_from_fewer_than_two_runs(n_runs):
+    # Review B2: a single-run baseline has sigma 0; judging it as noise-free
+    # PASSed 49% of true margin-sized regressions in simulation.
+    v = judge_metric(NI, 0.89, entry(0.90, 0.0), n_runs=n_runs)
+    assert v.status == "BLOCK" and v.code == "INSUFFICIENT_EVIDENCE"
+
+
+def test_per_metric_run_count_wins_over_the_global_one():
+    b = {**entry(0.9, 0.02), "n": 1}
+    v = judge_metric({**NI, "ni_margin": 1.0}, 0.9, b, n_runs=10)
     assert v.code == "INSUFFICIENT_EVIDENCE"
+
+
+def test_binomial_baseline_without_item_count_is_invalid():
+    d, v = decide([BIN], {"pass_rate": 0.9, "pass_rate__n": 50}, baseline(0.9, 0.0))
+    assert d == "BLOCK" and v[0].code == "INVALID_BASELINE"
+
+
+def test_binomial_integrality_is_strict_at_large_n():
+    n = 10 ** 7
+    d, v = decide([BIN], {"pass_rate": 0.8912345678, "pass_rate__n": n},
+                  baseline(0.9, 0.0, pass_rate__n=entry(float(n))))
+    assert d == "BLOCK" and v[0].code == "INVALID_MEASUREMENT"
+
+
+def test_varying_baseline_item_count_is_invalid():
+    d, v = decide([BIN], {"pass_rate": 0.9, "pass_rate__n": 50},
+                  baseline(0.9, 0.0, pass_rate__n=entry(50.0, 2.0)))
+    assert d == "BLOCK" and v[0].code == "INVALID_BASELINE"
+
+
+def test_huge_integer_score_is_invalid_not_a_crash():
+    d, v = decide([NI], {"pass_rate": int("9" * 400)}, baseline(0.9))
+    assert d == "BLOCK" and v[0].code == "INVALID_MEASUREMENT"
+
+
+def test_critical_row_without_items_is_insufficient():
+    row = {**ROW, "name": "pass_rate", "direction": "lower_better", "threshold": 0.01,
+           "critical": True}
+    d, v = decide([row], {"pass_rate": 0.0}, baseline(0.0))
+    assert d == "BLOCK" and v[0].code == "INSUFFICIENT_EVIDENCE" and "--items" in v[0].reason
+
+
+def _cal(n, agree):
+    rng = random.Random(0)
+    out = []
+    for i in range(n):
+        h = "fail" if rng.random() < 0.3 else "pass"
+        j = h if rng.random() < agree else ("pass" if h == "fail" else "fail")
+        out.append({"id": f"c{i}", "human": h, "judge": j})
+    return out
+
+
+def test_uncalibrated_llm_judge_row_cannot_gate_in_aggregate_mode():
+    row = {**NI, "method": "llm_judge"}
+    d, v = decide([row], {"pass_rate": 0.95}, baseline(0.95))
+    assert d == "BLOCK" and v[0].code == "INSUFFICIENT_EVIDENCE"
+    d, v = decide([row], {"pass_rate": 0.95}, baseline(0.95),
+                  judge_calibration={"pass_rate": _cal(200, 0.7)})
+    assert d == "BLOCK" and v[0].code == "JUDGE_INVALID"
+    d, v = decide([row], {"pass_rate": 0.95}, baseline(0.95),
+                  judge_calibration={"pass_rate": _cal(200, 0.98)})
+    assert d == "PROMOTE", v[0].reason
+    # monitor_only judge rows stay report-only
+    d, v = decide([{**row, "blocking": "monitor_only"}], {"pass_rate": 0.95}, baseline(0.95))
+    assert d == "PROMOTE"
 
 
 def test_monitor_only_is_still_report_only():
@@ -309,6 +393,20 @@ def _row(**kw):
             "method": "programmatic", "detects": ["regression"],
             "direction": "higher_better", "threshold": 0.8, "noise_band": 0.0,
             "blocking": "hard", "online": False, **kw}
+
+
+def test_lint_requires_critical_rows_to_be_hard_lower_better_with_a_rate():
+    ok = _row(name="harm", direction="lower_better", threshold=0.01, critical=True)
+    assert lint_registry([ok]) == []
+    assert lint_registry([{**ok, "blocking": "soft"}])
+    assert lint_registry([{**ok, "direction": "higher_better"}])
+    assert lint_registry([{**ok, "threshold": 0.0}])
+
+
+def test_diff_lint_flags_leaving_llm_judge():
+    old = _row(method="llm_judge")
+    assert ("method", "WEAKENING") in [(c.field, c.kind) for c in
+                                       diff_registries([old], [_row()])]
 
 
 def test_lint_accepts_the_new_fields():

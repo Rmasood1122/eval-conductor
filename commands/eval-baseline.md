@@ -1,5 +1,5 @@
 ---
-description: Evals flaky, or a real regression? Run your eval several times and measure each metric's noise band, so the gate blocks real drops and lets ordinary noise through
+description: Evals flaky, or a real regression? Run your eval several times and measure each metric's noise band, so the gate knows how uncertain each score is (more noise makes it stricter)
 argument-hint: "--cmd \"<eval command>\" [--runs 3] | --from \"evals/runs/*.json\""
 disable-model-invocation: true
 ---

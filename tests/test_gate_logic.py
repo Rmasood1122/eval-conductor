@@ -17,8 +17,8 @@ LOWER = {"name": "lat", "direction": "lower_better", "threshold": 2.0,
          "blocking": "hard", "noise_band": 0.1}
 
 
-def base(mean, band=0.02):
-    return {"mean": mean, "band_2sigma": band}
+def base(mean, band=0.02, n=5):
+    return {"mean": mean, "band_2sigma": band, "n": n}
 
 
 # --- threshold / regression / band branches --------------------------------

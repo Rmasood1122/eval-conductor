@@ -41,7 +41,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from compare import decide, decision_code  # noqa: E402
-from paired import decide_paired            # noqa: E402
+from paired import decide_with_items        # noqa: E402
 from registry_lint import lint_registry  # noqa: E402
 
 MANIFEST_KEYS = ("registry_hash", "dataset_hash")
@@ -112,6 +112,24 @@ def manifest_mismatch(raw: object, baseline: dict | None) -> str | None:
     return None
 
 
+def items_manifest_mismatch(raw: object, items_doc: object) -> str | None:
+    """An items file must come from the same run as the candidate: when the
+    candidate carries a manifest, the items file must carry an equal one."""
+    cand = raw.get("manifest") if isinstance(raw, dict) else None
+    if not isinstance(cand, dict):
+        return None
+    mine = items_doc.get("manifest") if isinstance(items_doc, dict) else None
+    if not isinstance(mine, dict):
+        return ("items file carries no manifest but the candidate does — cannot "
+                "prove the items came from the same run; fail closed")
+    diffs = [f"{k}: items {mine.get(k)!r} vs candidate {cand.get(k)!r}"
+             for k in sorted(set(MANIFEST_KEYS) | set(cand) | set(mine))
+             if mine.get(k) != cand.get(k)]
+    if diffs:
+        return "items manifest differs from the candidate's — " + "; ".join(diffs)
+    return None
+
+
 def _shape_hint(candidate: Path) -> str:
     example = candidate.parent / "candidate.example.json"
     return f" (shape: {example})" if example.exists() else ""
@@ -140,7 +158,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--candidate", default="evals/candidate.json")
     ap.add_argument("--items", default=None,
                     help="per-item results (JSON, see paired.py): judge the "
-                         "release on paired items instead of aggregate scores")
+                         "release on paired items IN ADDITION to the aggregate "
+                         "scores (it can only add BLOCKs)")
+    ap.add_argument("--judge-calibration", default=None,
+                    help="JSON {metric: [{id, human, judge}]}: human labels that "
+                         "llm_judge rows need before they can gate")
     # Eval receipts: a tamper-evident, signed proof of this decision. Emission
     # is a fail-OPEN side effect — it never changes the exit code below.
     ap.add_argument("--receipt", dest="receipt", action="store_true", default=None,
@@ -205,26 +227,37 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     items_path = Path(args.items) if args.items else None
-    if items_path is not None:
-        try:
+    try:
+        cal = None
+        if args.judge_calibration:
+            cal = json.loads(Path(args.judge_calibration).read_text())
+            if not isinstance(cal, dict):
+                raise ValueError("judge calibration must be a JSON object keyed by metric")
+        if items_path is not None:
             items_doc = json.loads(items_path.read_text())
-            decision, verdicts = decide_paired(registry, items_doc)
-        except FileNotFoundError:
-            print(f"FAIL: items file not found: {items_path}", file=sys.stderr)
-            return 2
-        except json.JSONDecodeError as exc:
-            print(f"FAIL: items file {items_path} is not valid JSON ({exc})",
-                  file=sys.stderr)
-            return 2
-        except ValueError as exc:
-            print(f"FAIL: {exc}", file=sys.stderr)
-            return 2
-        print(f"PAIRED: judged on per-item results in {items_path}")
-    else:
-        if baseline is None:
-            print("WARNING: no baseline found — gating on thresholds only. "
-                  "Run /eval-baseline before trusting regression detection.")
-        decision, verdicts = decide(registry, scores, baseline)
+            stale_items = items_manifest_mismatch(raw, items_doc)
+            if stale_items:
+                print(f"\nDECISION: BLOCK — {stale_items}", file=sys.stderr)
+                return 1
+            if cal is not None:
+                if not isinstance(items_doc, dict):
+                    raise ValueError('items file must be {"items": [...]}')
+                items_doc = {**items_doc, "judge_calibration": {
+                    **cal, **(items_doc.get("judge_calibration") or {})}}
+            decision, verdicts = decide_with_items(registry, scores, baseline, items_doc)
+            print(f"PAIRED: aggregate rule AND per-item checks on {items_path}")
+        else:
+            if baseline is None:
+                print("WARNING: no baseline found — gating on thresholds only. "
+                      "Run /eval-baseline before trusting regression detection.")
+            decision, verdicts = decide(registry, scores, baseline,
+                                        judge_calibration=cal)
+    except json.JSONDecodeError as exc:
+        print(f"FAIL: not valid JSON ({exc})", file=sys.stderr)
+        return 2
+    except (OSError, ValueError, OverflowError, TypeError) as exc:
+        print(f"FAIL: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
 
     w = max(len(v.metric) for v in verdicts)
     print(f"\n{'metric'.ljust(w)}  {'block':6} {'cand':>8} {'base':>8} {'noise':>7} "

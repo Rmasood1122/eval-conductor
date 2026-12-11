@@ -40,6 +40,7 @@ What "weakening" means, per field (direction-aware):
   item_uncertainty  removed                                -> WEAKENING
   critical   true -> false                                 -> WEAKENING
   judge_kappa_min  lowered (absent counts as 0.6)          -> WEAKENING
+  method     llm_judge -> anything else (drops judge validity) -> WEAKENING
   online     true -> false (gate stops running in prod)    -> WEAKENING
   removed    a metric row deleted                          -> WEAKENING
   added      a new metric row                              -> NEUTRAL (safe)
@@ -189,6 +190,13 @@ def diff_rows(old_row: dict, new_row: dict) -> list[Change]:
         changes.append(Change(name, "critical", oc, nc,
                               "WEAKENING" if oc else "STRENGTHENING",
                               f"critical {oc} -> {nc}"))
+
+    # method: leaving llm_judge drops the judge-validity requirement
+    om_, nm_ = old_row.get("method"), new_row.get("method")
+    if om_ == "llm_judge" and nm_ != "llm_judge":
+        changes.append(Change(name, "method", om_, nm_, "WEAKENING",
+                              f"method {om_!r} -> {nm_!r} — the judge-validity "
+                              "check no longer applies"))
 
     # judge_kappa_min: a lower bar accepts a less reliable judge
     ok_, nk = _num(old_row.get("judge_kappa_min")), _num(new_row.get("judge_kappa_min"))

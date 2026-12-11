@@ -16,7 +16,8 @@ from compare import decision_code                                  # noqa: E402
 from explain import explain                                        # noqa: E402
 from paired import (MIN_CLUSTERS, _binom_cdf, clopper_pearson_upper,  # noqa: E402
                     cluster_bootstrap_lower, cohen_kappa, decide_paired,
-                    judge_paired, load_items)
+                    decide_with_items, exact_paired_binary_lower, judge_paired,
+                    load_items)
 
 FAST = {"n_boot": 400, "seed": 7}
 ACC = {"name": "acc", "direction": "higher_better", "threshold": 0.0,
@@ -54,7 +55,7 @@ def test_identical_large_set_is_non_inferior():
     rng = random.Random(1)
     base = [1 if rng.random() < 0.9 else 0 for _ in range(1000)]
     v = judge(ACC, items(base, base))
-    assert v.status == "PASS" and v.code == "OK" and v.lower_bound == 0.0
+    assert v.status == "PASS" and v.code == "OK" and -0.01 < v.lower_bound < 0
 
 
 def test_repro_f3_fifty_items_two_lost_is_insufficient():
@@ -107,9 +108,16 @@ def test_correlated_clusters_cannot_pass_as_independent_items():
 
 
 def test_lower_better_paired():
-    base = [10.0] * 60
-    assert judge(LAT, items(base, [10.2] * 60, "lat")).status == "PASS"
-    assert judge(LAT, items(base, [11.0] * 60, "lat")).code == "REGRESSION"
+    rng = random.Random(4)
+    base = [10.0 + rng.gauss(0, 0.1) for _ in range(60)]
+    assert judge(LAT, items(base, [b + 0.2 + rng.gauss(0, 0.05) for b in base], "lat")).status == "PASS"
+    assert judge(LAT, items(base, [b + 1.0 for b in base], "lat")).code == "REGRESSION"
+
+
+def test_degenerate_continuous_bootstrap_is_insufficient():
+    # every item moved by exactly the same amount: variability unestimable
+    v = judge(LAT, items([10.0] * 60, [10.2] * 60, "lat"))
+    assert v.code == "INSUFFICIENT_EVIDENCE" and "same mean change" in v.reason
 
 
 def test_threshold_still_applies_to_the_item_mean():
@@ -120,8 +128,7 @@ def test_threshold_still_applies_to_the_item_mean():
 def test_soft_row_warns_and_monitor_only_reports():
     base, cand = [1] * 100, [1] * 90 + [0] * 10
     assert judge({**ACC, "blocking": "soft"}, items(base, cand)).status == "WARN"
-    v = judge({**ACC, "blocking": "monitor_only"}, items(base, cand))
-    assert v.status == "PASS" and v.code == "MONITOR_ONLY"
+    assert judge({**ACC, "blocking": "monitor_only"}, items(base, cand)) is None
 
 
 def test_more_items_never_make_an_identical_result_stricter():
@@ -169,9 +176,23 @@ def test_non_finite_or_non_numeric_item_score_is_invalid(bad):
     assert v.status == "BLOCK" and v.code == "INVALID_MEASUREMENT", bad
 
 
-def test_metric_absent_everywhere_is_missing():
-    v = judge(ACC, items([1] * 40, [1] * 40, metric="other"))
+def test_metric_absent_from_items_leaves_the_aggregate_verdict_alone():
+    assert judge(ACC, items([1] * 40, [1] * 40, metric="other")) is None
+    v = judge(CRIT, items([0] * 40, [0] * 40, metric="other"))
     assert v.status == "BLOCK" and v.code == "MISSING_METRIC"
+
+
+def test_item_missing_the_metric_in_both_arms_is_invalid():
+    # Review M5: silently skipping items is how hard cases get dropped.
+    its = items([1] * 40, [1] * 40)
+    del its[7]["baseline"]["acc"], its[7]["candidate"]["acc"]
+    v = judge(ACC, its)
+    assert v.status == "BLOCK" and v.code == "INVALID_MEASUREMENT"
+
+
+def test_candidate_items_must_match_the_reported_score():
+    v = judge(ACC, items([1] * 100, [1] * 100), candidate_score=0.9)
+    assert v.status == "BLOCK" and "not the same run" in v.reason
 
 
 @pytest.mark.parametrize("bad_doc,match", [
@@ -328,12 +349,33 @@ def test_decision_code_insufficient_when_only_insufficient():
     assert d == "BLOCK" and decision_code(vs) == "INSUFFICIENT_EVIDENCE"
 
 
-def test_explain_agrees_with_the_paired_gate():
+def test_explain_agrees_with_the_gate_with_items():
+    base = {"n_runs": 5, "metrics": {"acc": {"mean": 1.0, "band_2sigma": 0.0}}}
     for its in (items([1] * 300, [1] * 300), items([1] * 10, [1] * 10),
                 items([1] * 100, [1] * 90 + [0] * 10)):
-        gate, _ = decide_paired([ACC], doc(its))
-        mine, text = explain([ACC], {}, None, doc(its))
+        scores = {"acc": sum(i["candidate"]["acc"] for i in its) / len(its)}
+        gate, _ = decide_with_items([ACC], scores, base, doc(its))
+        mine, text = explain([ACC], scores, base, doc(its))
         assert gate == mine
+
+
+def test_items_can_only_add_blocks():
+    # Review B1 (engineering): with 1.x-style replacement, an items file whose
+    # baseline arm matched a bad candidate turned an aggregate BLOCK into a
+    # PROMOTE. Now both must pass.
+    base = {"n_runs": 5, "metrics": {"acc": {"mean": 0.9, "band_2sigma": 0.0}}}
+    its = items([0.6] * 100, [0.6] * 100)
+    d, vs = decide_with_items([ACC], {"acc": 0.6}, base, doc(its), **FAST)
+    assert d == "BLOCK" and any(v.code == "REGRESSION" for v in vs)
+    d, vs = decide_with_items([ACC], {}, base, doc(items([1] * 300, [1] * 300)), **FAST)
+    assert d == "BLOCK" and any(v.code == "MISSING_METRIC" for v in vs)
+
+
+def test_exact_paired_binary_bound():
+    # no discordance: bound is -CP_upper(0, n, 0.025) = -(1 - 0.025**(1/n))
+    assert abs(exact_paired_binary_lower(0, 0, 100) + (1 - 0.025 ** 0.01)) < 1e-9
+    assert exact_paired_binary_lower(10, 0, 100) > 0
+    assert exact_paired_binary_lower(0, 10, 100) < -0.1
 
 
 # ------------------------------------------------------------ simulation ---
@@ -358,8 +400,46 @@ def test_simulation_false_pass_rate_at_the_margin_is_at_most_alpha():
 
 
 def test_simulation_no_change_with_enough_items_usually_passes():
-    rate = _simulate(0.0, reps=100, n=600, seed=7)
+    # Power of the conservative exact bound with many discordant pairs
+    # (independent arms at 0.85): about 1,500 items for a 0.05 margin.
+    rate = _simulate(0.0, reps=60, n=1500, seed=7)
     assert rate >= 0.8, rate
+
+
+def _rare_loss(n, margin, reps, seed, cluster=1):
+    """True change exactly -margin, losses only (the reviewers' failing design):
+    each item (or whole cluster) is lost with probability `margin`."""
+    rng = random.Random(seed)
+    passes = 0
+    for r in range(reps):
+        base, cand, cl = [], [], []
+        for c in range(n // cluster):
+            lost = rng.random() < margin
+            for k in range(cluster):
+                base.append(1)
+                cand.append(0 if (lost if cluster > 1 else rng.random() < margin) else 1)
+                cl.append(f"c{c}")
+        v = judge_paired({**ACC, "ni_margin": margin}, items(base, cand,
+                         clusters=cl if cluster > 1 else None), {},
+                         n_boot=500, seed=r)
+        passes += v.status == "PASS"
+    return passes / reps
+
+
+@pytest.mark.parametrize("n,margin", [(30, 0.02), (30, 0.05), (60, 0.02),
+                                      (60, 0.05), (150, 0.02), (150, 0.05)])
+def test_simulation_rare_one_directional_losses_stay_at_or_below_alpha(n, margin):
+    # Review B1/B2 (statistics + engineering): the percentile bootstrap passed
+    # 54% (n=30, m=0.02) and 21% (n=30, m=0.05) of these.
+    reps = 1000
+    rate = _rare_loss(n, margin, reps, seed=n * 100 + int(margin * 1000))
+    assert rate <= 0.05 + 2 * math.sqrt(0.05 * 0.95 / reps), rate
+
+
+def test_simulation_clustered_rare_losses_stay_at_or_below_alpha():
+    reps = 300
+    rate = _rare_loss(200, 0.05, reps, seed=99, cluster=5)
+    assert rate <= 0.05 + 2 * math.sqrt(0.05 * 0.95 / reps), rate
 
 
 # ------------------------------------------------------------------- CLI ---
@@ -368,14 +448,18 @@ REG_ROW = {"name": "acc", "level": "L1", "pillar": "quality", "method": "program
            "noise_band": 0.0, "blocking": "hard", "online": False, "ni_margin": 0.05}
 
 
-def _cli(tmp_path, its, *extra):
+BASE_JSON = {"n_runs": 5, "metrics": {"acc": {"n": 5, "mean": 1.0, "band_2sigma": 0.0}}}
+
+
+def _cli(tmp_path, its, *extra, score=1.0, items_doc=None, cand=None):
     import yaml
     (tmp_path / "registry.yaml").write_text(yaml.safe_dump([REG_ROW]))
-    (tmp_path / "candidate.json").write_text(json.dumps({"scores": {"acc": 1.0}}))
-    (tmp_path / "items.json").write_text(json.dumps(doc(its)))
+    (tmp_path / "candidate.json").write_text(json.dumps(cand or {"scores": {"acc": score}}))
+    (tmp_path / "baseline.json").write_text(json.dumps(BASE_JSON))
+    (tmp_path / "items.json").write_text(json.dumps(items_doc or doc(its)))
     return subprocess.run([sys.executable, str(ROOT / "core/promote.py"),
                            "--registry", "registry.yaml", "--candidate", "candidate.json",
-                           "--baseline", "none.json", "--items", "items.json",
+                           "--baseline", "baseline.json", "--items", "items.json",
                            "--no-receipt", *extra],
                           cwd=tmp_path, capture_output=True, text=True)
 
@@ -391,14 +475,40 @@ def test_cli_paired_promote_insufficient_and_bad_input(tmp_path):
     assert r.returncode == 2 and "duplicate" in r.stderr
 
 
+def test_cli_items_cannot_rescue_a_blocked_candidate(tmp_path):
+    # the engineering reviewer's repro: candidate 0.6 vs baseline 1.0
+    r = _cli(tmp_path, items([0.6] * 200, [0.6] * 200), score=0.6)
+    assert r.returncode == 1 and "regression beyond margin" in r.stdout, r.stdout
+
+
+def test_cli_items_from_another_run_are_refused(tmp_path):
+    r = _cli(tmp_path, items([1] * 200, [1] * 200), score=0.99)
+    assert r.returncode == 1 and "not the same run" in r.stdout
+    m = {"dataset_hash": "d1"}
+    r = _cli(tmp_path, None, cand={"manifest": m, "scores": {"acc": 1.0}},
+             items_doc={**doc(items([1] * 200, [1] * 200)), "manifest": {**m, "dataset_hash": "d2"}})
+    assert r.returncode == 1 and "manifest" in (r.stdout + r.stderr)
+
+
+def test_cli_bad_items_path_is_exit_2(tmp_path):
+    (tmp_path / "items_dir").mkdir()
+    r = _cli(tmp_path, items([1] * 40, [1] * 40))
+    r = subprocess.run([sys.executable, str(ROOT / "core/promote.py"), "--registry",
+                        "registry.yaml", "--candidate", "candidate.json", "--baseline",
+                        "baseline.json", "--items", "items_dir", "--no-receipt"],
+                       cwd=tmp_path, capture_output=True, text=True)
+    assert r.returncode == 2, (r.returncode, r.stderr)
+
+
 def test_cli_paired_receipt_hashes_the_items_file(tmp_path):
     import yaml
     (tmp_path / "registry.yaml").write_text(yaml.safe_dump([REG_ROW]))
     (tmp_path / "candidate.json").write_text(json.dumps({"scores": {"acc": 1.0}}))
     (tmp_path / "items.json").write_text(json.dumps(doc(items([1] * 200, [1] * 200))))
+    (tmp_path / "baseline.json").write_text(json.dumps(BASE_JSON))
     r = subprocess.run([sys.executable, str(ROOT / "core/promote.py"),
                         "--registry", "registry.yaml", "--candidate", "candidate.json",
-                        "--baseline", "none.json", "--items", "items.json", "--receipt"],
+                        "--baseline", "baseline.json", "--items", "items.json", "--receipt"],
                        cwd=tmp_path, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     rec = json.loads(next((tmp_path / "evals/receipts").rglob("*.json")).read_text())

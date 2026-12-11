@@ -3,6 +3,9 @@
 Pure functions so the tests can verify every branch. Rules:
   - NaN / non-finite / non-numeric score                 -> BLOCK, always (IE-07)
   - monitor_only                                         -> report only
+  - llm_judge row whose judge is not calibrated          -> INSUFFICIENT_EVIDENCE
+                                                            or JUDGE_INVALID
+  - critical row judged without per-item results         -> INSUFFICIENT_EVIDENCE
   - hard metric breaching its threshold                  -> BLOCK
   - hard metric not SHOWN to be non-inferior to baseline -> BLOCK (2.0.0)
   - soft metric breach / regression / insufficiency      -> WARN (human review)
@@ -17,20 +20,23 @@ regressed" was read as "safe". 2.0.0 separates the two jobs that band did:
   margin  delta = ni_margin if the row sets it, else noise_band. The largest
           drop the team tolerates, fixed in the reviewed (and sealable)
           registry. Measured noise never widens it.
-  uncert. SE = sqrt(var_run + var_item), where
-            var_run  = (band/2)^2 * (1 + 1/n_runs)  — band is the baseline's
-                       2-sigma-equivalent band (band_2sigma, or band_mad for
-                       `band_method: mad`); the candidate is one run and the
-                       baseline centre is a mean of n_runs runs (n_runs
-                       missing or invalid -> 1, the conservative choice).
-            var_item = Agresti-Caffo variance of a difference of two
-                       proportions, only on rows with `item_uncertainty:
-                       binomial`; needs `<metric>__n` (items scored) in the
-                       candidate, and the baseline's `<metric>__n` if present
-                       must match. Unpaired, so conservative for a paired
-                       design; never zero at p = 0 or 1.
+  uncert. SE = sqrt(var_run + var_item):
+            var_run  = sigma^2 * (1 + c/n), sigma = band_2sigma / 2 from the
+                       baseline's n runs of this metric (the candidate is one
+                       run, the baseline centre averages n runs). c = 1 for
+                       the mean centre, pi/2 for the median centre of
+                       `band_method: mad` (the median is the less efficient
+                       centre). The MAD is NOT used as the scale: at small n
+                       it often collapses to 0.
+            var_item = Agresti-Caffo variance of a difference of proportions,
+                       only on rows with `item_uncertainty: binomial`; needs
+                       `<metric>__n` (items scored) in candidate AND baseline,
+                       and they must match. Unpaired, so conservative.
+  quantile  Student t at n-1 degrees of freedom (one-sided 95%): sigma is
+          estimated from n runs. With fewer than 2 baseline runs and no item
+          variance the noise cannot be estimated -> INSUFFICIENT_EVIDENCE.
   gain    candidate - baseline (higher_better) or baseline - candidate.
-  L       gain - z * SE, z = 1.6449 (one-sided 95%).
+  L       gain - q * SE.
 
   gain < -delta                        -> REGRESSION            (BLOCK/WARN)
   L    < -delta                        -> INSUFFICIENT_EVIDENCE (BLOCK/WARN)
@@ -40,15 +46,11 @@ Comparisons at the margin use a relative tolerance of 1e-9, so a drop exactly
 equal to the margin is tolerated deterministically (the 1.x behaviour depended
 on float rounding: 0.85 - 0.90 BLOCKed, 0.90 - 0.95 PASSed).
 
-Without an explicit ni_margin the new rule is never looser than 1.x (margin =
-noise_band <= old band; uncertainty only subtracts). With measured noise and a
-zero margin nothing can be certified: set ni_margin, add items, or add runs.
 Rows that set ni_margin explicitly with no baseline are INSUFFICIENT_EVIDENCE;
 rows without it keep 1.x threshold-only gating on the first (baseline-less)
-run.
-
-For a paired, item-level analysis (cluster bootstrap, critical-failure and
-judge-validity checks) see paired.py.
+run. For a paired, item-level analysis (exact paired binary bounds, cluster
+bootstrap, critical-failure and judge-validity checks) see paired.py; the gate
+runs it IN ADDITION to this rule when given --items, never instead of it.
 
 Fail-closed rationale (IE-07, FM-02/FM-05): NaN compares False against every
 threshold, so before this rule a NaN score sailed through both the breach and
@@ -62,16 +64,35 @@ import math
 import numbers
 from dataclasses import dataclass
 
-# One-sided 95% normal quantile (alpha = 0.05).
 NI_ALPHA = 0.05
-NI_Z = 1.6448536269514722
+NI_Z = 1.6448536269514722          # one-sided 95% normal quantile
 ITEM_UNCERTAINTY_METHODS = frozenset({"binomial"})
 # Machine-readable verdict codes (NI-W07). `status` stays PASS/WARN/BLOCK.
 CODES = frozenset({"OK", "MONITOR_ONLY", "THRESHOLD_BREACH", "REGRESSION",
                    "INSUFFICIENT_EVIDENCE", "INVALID_MEASUREMENT",
                    "INVALID_BASELINE", "MISSING_METRIC", "CRITICAL_FAILURE",
                    "JUDGE_INVALID"})
-_REL_TOL = 1e-9
+REL_TOL = 1e-9
+_REL_TOL = REL_TOL  # backwards-compatible alias
+
+# One-sided 95% Student t quantiles, df 1..30.
+_T95 = (6.313752, 2.919986, 2.353363, 2.131847, 2.015048, 1.943180, 1.894579,
+        1.859548, 1.833113, 1.812461, 1.795885, 1.782288, 1.770933, 1.761310,
+        1.753050, 1.745884, 1.739607, 1.734064, 1.729133, 1.724718, 1.720743,
+        1.717144, 1.713872, 1.710882, 1.708141, 1.705618, 1.703288, 1.701131,
+        1.699127, 1.697261)
+
+
+def t95(df: int) -> float:
+    """One-sided 95% Student t quantile. Table to df 30, then the
+    Cornish-Fisher expansion (error < 1e-4 there, shrinking with df)."""
+    if df < 1:
+        raise ValueError("df must be >= 1")
+    if df <= 30:
+        return _T95[df - 1]
+    z = NI_Z
+    return (z + (z ** 3 + z) / (4 * df)
+            + (5 * z ** 5 + 16 * z ** 3 + 3 * z) / (96 * df ** 2))
 
 
 @dataclass
@@ -81,7 +102,7 @@ class Verdict:
     candidate: float
     baseline_mean: float | None
     threshold: float
-    band: float           # measured run-noise band (2-sigma equivalent)
+    band: float           # measured run-noise band (2-sigma)
     status: str           # PASS | WARN | BLOCK
     reason: str
     code: str = ""        # one of CODES
@@ -89,22 +110,31 @@ class Verdict:
     lower_bound: float | None = None  # one-sided 95% lower bound on the gain
 
 
-def _tier_status(blocking: str) -> str:
+def tier_status(blocking: str) -> str:
     return "BLOCK" if blocking == "hard" else "WARN"
 
 
-def _real(x) -> bool:
+_tier_status = tier_status
+
+
+def is_num(x) -> bool:
     return isinstance(x, numbers.Real) and not isinstance(x, bool)
 
 
-def _runs(n_runs) -> int:
-    """Baseline run count; anything unusable is treated as 1 (conservative)."""
-    if isinstance(n_runs, bool) or not isinstance(n_runs, numbers.Integral):
-        if _real(n_runs) and math.isfinite(n_runs) and float(n_runs).is_integer():
-            n_runs = int(n_runs)
-        else:
-            return 1
-    return int(n_runs) if n_runs >= 1 else 1
+_is_num = is_num
+
+
+def whole(x) -> int | None:
+    """A whole number >= 1, or None. Rejects bool, str, NaN, 2.5, 0."""
+    try:
+        if not is_num(x) or not math.isfinite(x) or not float(x).is_integer() or x < 1:
+            return None
+    except OverflowError:
+        return None
+    return int(x)
+
+
+_whole = whole
 
 
 def ac_variance(p_cand: float, n_cand: int, p_base: float, n_base: int) -> float:
@@ -115,16 +145,29 @@ def ac_variance(p_cand: float, n_cand: int, p_base: float, n_base: int) -> float
     return pc * (1 - pc) / (n_cand + 2.0) + pb * (1 - pb) / (n_base + 2.0)
 
 
-def _margin(spec: dict) -> tuple[float | None, str | None]:
+def margin_of(spec: dict) -> tuple[float | None, str | None]:
     raw = spec["ni_margin"] if "ni_margin" in spec else spec.get("noise_band", 0.0)
     key = "ni_margin" if "ni_margin" in spec else "noise_band"
-    if not _real(raw) or not math.isfinite(raw) or raw < 0:
+    if not is_num(raw) or not math.isfinite(raw) or raw < 0:
         return None, f"{key}={raw!r} is not a finite number >= 0"
     return float(raw), None
 
 
+_margin = margin_of
+
+
+def needs_judge_check(spec: dict) -> bool:
+    return (spec.get("method") == "llm_judge"
+            and spec.get("blocking", "soft") != "monitor_only")
+
+
 def judge_metric(spec: dict, candidate: float, base: dict | None, *,
-                 n_runs=None, item_n=None, base_item_n=None) -> Verdict:
+                 n_runs=None, item_n=None, base_item_n=None,
+                 paired_items: bool = False) -> Verdict:
+    """`n_runs`: baseline runs behind `base` (None = unknown). `item_n` /
+    `base_item_n`: items scored, for `item_uncertainty: binomial` rows.
+    `paired_items`: per-item results are judged separately (paired.py), so a
+    critical row is judged there."""
     name = spec["name"]
     direction = spec["direction"]
     threshold = float(spec["threshold"])
@@ -143,7 +186,7 @@ def judge_metric(spec: dict, candidate: float, base: dict | None, *,
     if blocking == "monitor_only":
         return V("PASS", "monitor_only", "MONITOR_ONLY")
 
-    margin, bad_margin = _margin(spec)
+    margin, bad_margin = margin_of(spec)
     if bad_margin:
         # A registry that bypassed lint must not turn the comparison off.
         return V("BLOCK", f"invalid registry row ({bad_margin}) — fail closed",
@@ -151,30 +194,38 @@ def judge_metric(spec: dict, candidate: float, base: dict | None, *,
 
     bad = _invalid_baseline_entry(base) if base is not None else None
     if bad:
-        return V(_tier_status(blocking),
+        return V(tier_status(blocking),
                  f"invalid baseline ({bad}) — regenerate it, fail closed",
                  "INVALID_BASELINE")
     base_mean = None
+    centre_factor = 1.0
     if base is not None:
-        method = spec.get("band_method", "sigma")
-        if method == "mad" and "median" in base and "band_mad" in base:
-            # F-E2 robust path: centre on the median, band from MAD.
+        band = float(base.get("band_2sigma", 0.0))
+        if spec.get("band_method") == "mad" and "median" in base:
+            # F-E2 robust centre. The scale stays sigma: a MAD scale collapses
+            # to 0 on discrete pass rates (EVAL-NC-001 review M2).
             base_mean = float(base["median"])
-            band = float(base["band_mad"])
+            centre_factor = math.pi / 2
         else:
-            # sigma, or a pre-band_mad baseline: fall back to the sigma pair.
             base_mean = float(base["mean"])
-            band = float(base.get("band_2sigma", 0.0))
+        n_runs = base.get("n", n_runs)  # per-metric run count when recorded
 
     higher = direction == "higher_better"
     if candidate < threshold if higher else candidate > threshold:
-        return V(_tier_status(blocking),
+        return V(tier_status(blocking),
                  f"threshold breach: {candidate:.4f} vs {threshold} ({direction})",
                  "THRESHOLD_BREACH", base_mean, margin)
 
+    if spec.get("critical") is True and not paired_items:
+        return V(tier_status(blocking),
+                 "INSUFFICIENT_EVIDENCE: critical row needs per-item results "
+                 "(--items) to check for new critical failures and bound the "
+                 "rate — an aggregate rate cannot show either",
+                 "INSUFFICIENT_EVIDENCE", base_mean, margin)
+
     if base_mean is None:
         if "ni_margin" in spec:
-            return V(_tier_status(blocking),
+            return V(tier_status(blocking),
                      "INSUFFICIENT_EVIDENCE: ni_margin is set but there is no "
                      "baseline to show non-inferiority against — fail closed",
                      "INSUFFICIENT_EVIDENCE", None, margin)
@@ -183,42 +234,55 @@ def judge_metric(spec: dict, candidate: float, base: dict | None, *,
     var_item = 0.0
     if spec.get("item_uncertainty") == "binomial":
         if item_n is None:
-            return V(_tier_status(blocking),
+            return V(tier_status(blocking),
                      f"INSUFFICIENT_EVIDENCE: {name}__n (items scored) missing — "
                      "item_uncertainty: binomial needs it, fail closed",
                      "INSUFFICIENT_EVIDENCE", base_mean, margin)
+        if base_item_n is None:
+            return V(tier_status(blocking),
+                     f"baseline has no {name}__n — it cannot show it scored the "
+                     "same items; regenerate it from runs that emit the count, "
+                     "fail closed", "INVALID_BASELINE", base_mean, margin)
         if not 0.0 <= candidate <= 1.0 or not 0.0 <= base_mean <= 1.0:
             return V("BLOCK", f"binomial item_uncertainty needs rates in [0, 1]; "
                      f"got candidate {candidate}, baseline {base_mean} — fail closed",
                      "INVALID_MEASUREMENT", base_mean, margin)
         x = candidate * item_n
-        if abs(x - round(x)) > 1e-6 * max(1.0, item_n):
+        if abs(x - round(x)) > max(1e-9, item_n * 1e-12):
             return V("BLOCK", f"{name}={candidate} is not k/{item_n} for any whole k "
                      "— not a single-run pass rate over that many items, fail closed",
                      "INVALID_MEASUREMENT", base_mean, margin)
-        if base_item_n is not None and base_item_n != item_n:
-            return V(_tier_status(blocking),
+        if base_item_n != item_n:
+            return V(tier_status(blocking),
                      f"candidate scored {item_n} items but the baseline scored "
                      f"{base_item_n} — not the same item set, regenerate the "
                      "baseline, fail closed", "INVALID_BASELINE", base_mean, margin)
-        nb = base_item_n if base_item_n is not None else item_n
-        var_item = ac_variance(candidate, item_n, base_mean, nb)
+        var_item = ac_variance(candidate, item_n, base_mean, base_item_n)
 
-    var_run = (band / 2.0) ** 2 * (1.0 + 1.0 / _runs(n_runs))
+    runs = whole(n_runs)
+    if (runs is None or runs < 2) and var_item == 0.0:
+        return V(tier_status(blocking),
+                 f"INSUFFICIENT_EVIDENCE: baseline has {n_runs!r} run(s) of this "
+                 "metric; run-to-run noise cannot be estimated from fewer than 2 "
+                 "— rebuild it with /eval-baseline (>= 2 runs, 10 recommended)",
+                 "INSUFFICIENT_EVIDENCE", base_mean, margin)
+    sigma = band / 2.0
+    var_run = sigma ** 2 * (1.0 + centre_factor / runs) if runs else 0.0
+    q = t95(runs - 1) if runs and runs >= 2 else NI_Z
     se = math.sqrt(var_run + var_item)
     gain = (candidate - base_mean) if higher else (base_mean - candidate)
-    lb = gain - NI_Z * se
-    tol = _REL_TOL * max(1.0, abs(candidate), abs(base_mean))
+    lb = gain - q * se
+    tol = REL_TOL * max(1.0, abs(candidate), abs(base_mean))
     if gain < -margin - tol:
-        return V(_tier_status(blocking),
+        return V(tier_status(blocking),
                  f"regression beyond margin: {candidate:.4f} vs baseline "
                  f"{base_mean:.4f}, change {gain:+.4f} < -{margin:.4f}",
                  "REGRESSION", base_mean, margin, lb)
     if lb < -margin - tol:
-        return V(_tier_status(blocking),
+        return V(tier_status(blocking),
                  f"INSUFFICIENT_EVIDENCE: change {gain:+.4f}, one-sided 95% lower "
-                 f"bound {lb:+.4f} < -{margin:.4f} (se {se:.4f}); cannot rule out a "
-                 f"drop larger than the margin", "INSUFFICIENT_EVIDENCE",
+                 f"bound {lb:+.4f} < -{margin:.4f} (se {se:.4f}, t {q:.3f}); cannot "
+                 f"rule out a drop larger than the margin", "INSUFFICIENT_EVIDENCE",
                  base_mean, margin, lb)
     return V("PASS", f"non-inferior: lower bound {lb:+.4f} >= -{margin:.4f}",
              "OK", base_mean, margin, lb)
@@ -236,10 +300,6 @@ def decision_code(verdicts) -> str:
     return "BLOCK"
 
 
-def _is_num(x) -> bool:
-    return isinstance(x, numbers.Real) and not isinstance(x, bool)
-
-
 def _invalid_baseline_entry(base) -> str | None:
     """Why a baseline entry can't be trusted, or None. A NaN mean compares
     False against everything and an infinite band swallows any regression,
@@ -252,21 +312,20 @@ def _invalid_baseline_entry(base) -> str | None:
                 return "no mean"
             continue
         v = base[key]
-        if not _is_num(v) or not math.isfinite(v):
+        if not is_num(v) or not math.isfinite(v):
             return f"{key}={v!r} is not a finite number"
         if key.startswith("band") and v < 0:
             return f"{key}={v!r} is negative"
+    if "n" in base and whole(base["n"]) is None:
+        return f"n={base['n']!r} is not a whole number >= 1"
     return None
 
 
-def _whole(x) -> int | None:
-    """A whole number >= 1, or None. Rejects bool, str, NaN, 2.5, 0."""
-    if not _is_num(x) or not math.isfinite(x) or not float(x).is_integer() or x < 1:
-        return None
-    return int(x)
-
-
-def decide(registry: list[dict], candidate_scores: dict, baseline: dict | None):
+def decide(registry: list[dict], candidate_scores: dict, baseline: dict | None, *,
+           judge_calibration: dict | None = None, paired_items: bool = False):
+    """(PROMOTE|BLOCK, [Verdict]). `judge_calibration`: {metric: [{id, human,
+    judge}]} for llm_judge rows (see paired.py). `paired_items`: the caller
+    also runs paired.decide_paired on per-item results."""
     verdicts = []
     base_metrics = None
     n_runs = None
@@ -301,35 +360,50 @@ def decide(registry: list[dict], candidate_scores: dict, baseline: dict | None):
             continue
         base = base_metrics.get(name) if base_metrics is not None else None
         raw_value = candidate_scores[name]
-        if isinstance(raw_value, bool) or not isinstance(raw_value, numbers.Real):
-            # IE-07: a non-numeric score (str "0.99", null, bool, list…) is not
-            # a measurement, even when it would coerce cleanly — fail closed.
+        bad_num = isinstance(raw_value, bool) or not isinstance(raw_value, numbers.Real)
+        if not bad_num:
+            try:
+                value = float(raw_value)
+            except OverflowError:
+                bad_num = True
+        if bad_num:
+            # IE-07: a non-numeric score (str "0.99", null, bool, list, an int
+            # too large for a float…) is not a measurement — fail closed.
             verdicts.append(Verdict(name, tier, float("nan"), None, thr, 0.0, "BLOCK",
-                                    f"non-numeric score ({raw_value!r}) — fail closed",
+                                    f"non-numeric score ({raw_value!r:.60}) — fail closed",
                                     "INVALID_MEASUREMENT"))
             continue
+        if needs_judge_check(spec) and math.isfinite(value):
+            import paired  # local: paired imports this module
+            jv = paired.judge_validity_verdict(spec, judge_calibration or {}, value)
+            if jv is not None:
+                verdicts.append(jv)
+                continue
         item_n = base_item_n = None
         if spec.get("item_uncertainty") == "binomial" and tier != "monitor_only":
             key = f"{name}__n"
             if key in candidate_scores:
-                item_n = _whole(candidate_scores[key])
+                item_n = whole(candidate_scores[key])
                 if item_n is None:
                     verdicts.append(Verdict(
-                        name, tier, float(raw_value), None, thr, 0.0, "BLOCK",
-                        f"{key}={candidate_scores[key]!r} is not a whole number "
+                        name, tier, value, None, thr, 0.0, "BLOCK",
+                        f"{key}={candidate_scores[key]!r:.60} is not a whole number "
                         ">= 1 — fail closed", "INVALID_MEASUREMENT"))
                     continue
-            if base_metrics is not None and isinstance(base_metrics.get(key), dict):
-                base_item_n = _whole(base_metrics[key].get("mean"))
-                if base_item_n is None:
+            if base_metrics is not None and key in base_metrics:
+                entry = base_metrics[key]
+                base_item_n = whole(entry.get("mean")) if isinstance(entry, dict) else None
+                bad_spread = isinstance(entry, dict) and entry.get("sigma", 0) not in (0, 0.0)
+                if base_item_n is None or bad_spread:
                     verdicts.append(Verdict(
-                        name, tier, float(raw_value), None, thr, 0.0,
+                        name, tier, value, None, thr, 0.0,
                         "BLOCK" if tier == "hard" else "WARN",
-                        f"baseline {key} is not a whole number >= 1 — the item "
+                        f"baseline {key} is not one whole number >= 1 — the item "
                         "count varied across baseline runs or is corrupt, "
                         "regenerate it, fail closed", "INVALID_BASELINE"))
                     continue
-        verdicts.append(judge_metric(spec, float(raw_value), base, n_runs=n_runs,
-                                     item_n=item_n, base_item_n=base_item_n))
+        verdicts.append(judge_metric(spec, value, base, n_runs=n_runs,
+                                     item_n=item_n, base_item_n=base_item_n,
+                                     paired_items=paired_items))
     decision = "BLOCK" if any(v.status == "BLOCK" for v in verdicts) else "PROMOTE"
     return decision, verdicts

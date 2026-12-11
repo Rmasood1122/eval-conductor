@@ -57,9 +57,10 @@ def test_outlier_hides_regression_under_sigma_but_not_mad():
 
 
 def test_mad_falls_back_to_sigma_on_old_baseline():
-    old = {"mean": 0.95, "band_2sigma": 0.0}    # pre-F-E2 baseline shape
-    v = judge_metric({**GOOD, "name": "acc", "band_method": "mad"}, 0.95, old)
-    assert v.status == "PASS" and v.baseline_mean == 0.95
+    old = {"mean": 0.95, "band_2sigma": 0.02}   # pre-F-E2 baseline shape
+    v = judge_metric({**GOOD, "name": "acc", "band_method": "mad", "ni_margin": 0.1},
+                     0.95, old, n_runs=10)
+    assert v.status == "PASS" and v.baseline_mean == 0.95 and v.band == 0.02
 
 
 def test_lint_accepts_band_method_and_rejects_unknown():
